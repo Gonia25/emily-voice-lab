@@ -1,0 +1,924 @@
+import {conditionNeural} from './acoustic/safety.mjs';
+import * as score from './lib/live.mjs';
+import {goalTurn} from './goal-turn.js?v=14';
+import {connectPair} from './pair-engine.js';
+import {connectCloud} from './cloud-engine.js';
+const objectiveTrial=true;
+import {normalize,scriptedText} from './engine.js';
+import {isStop,normalized} from './pathway-policy.js';
+import {modelPins} from './model-pins.js';
+import {AudioLab,resample16k} from './audio.js';
+import {connectionTone} from './ring-tone.js';
+import {backupState,resetBackup,transcribe,prepareTranscription} from './local-voice.js';
+import {rankedNativeVoices,nativeVoiceLabel,configureNativeUtterance} from './native-voice.js';
+import {loadWithRecovery} from './model-recovery.js';
+import {resolveTurn,fastRoute,literalReply,fallbackTurn,markDelivered,redactPractice} from './fast-turn.js';
+import {lowMemoryProfile,allowedMobileModel,selectMobileModel,crashKey} from './mobile-profile.js';
+import {creativityValue,composeTurn} from './creative-turn.js';
+import {assessOverlap,endpointMs,turnContextPrompt,stablePrefix} from './turn-flow.js';
+import {SpeechGate} from './speech-vad.js';
+import {IncrementalASR} from './stream-asr.js';
+import {TurnBook,bounded} from './turn-book.js';
+import * as voice from './neural-emily.js';
+const $=id=>document.getElementById(id),now=()=>performance.now();
+const speech=window.speechSynthesis;
+let priorInterrupted=false;
+try{priorInterrupted=!!globalThis.localStorage?.getItem(crashKey)}catch{}
+let forcedSafe=false;try{forcedSafe=new URLSearchParams(globalThis.location?.search||'').get('safe')==='1'}catch{}
+const mobileProfile=lowMemoryProfile(globalThis.navigator||{},priorInterrupted||forcedSafe),mobileSafe=mobileProfile.safe;
+function runtimeMark(value){try{if(value)globalThis.localStorage?.setItem(crashKey,value);else globalThis.localStorage?.removeItem(crashKey)}catch{}}
+
+let graph,node,practice={},vars={},history=[],trace=[],lastEmily='',startTime=0;
+let active=false,testingMic=false,testing=false,sampleSegmentId=null,micMuted=false,recognizing=false,paused=false;
+let opening,streamPrepare,streamError=false,engine,engineId,engineLoading,modelAbort,engineError=false,preparing,warmGeneration=0;
+let dialing=false,ring=null,callClock=null,connectedAt=0,modelErrorText='';
+const compact=id=>id==='gguf350'||id==='gguf1200';
+const hosted=id=>id==='kilo-lightning';
+let pairConnecting=false,pairAbort=null,cloudConnecting=false,cloudAbort=null;
+let foreground=null,output=null,captureGen=0,micRevision=0,activeSegment=null,speakerEndedAt=0;
+let lastPlayback=null,calibration=null,speculation=null,retryAt=0,retryCount=0,speechRepairs=0,dialogueRev=0,progressLabel='',quota='';
+const segments=new Map(),audioQueue=[];
+const fastMode=()=>$('pace').value!=='regular';
+const offline=()=>$('assets').value==='saved';
+const policy=()=>$('reasoning').value||'regular';
+const creativity=()=>creativityValue($('creativity').value);
+function creativeUI(){
+  const v=creativity();$('creativity-value').textContent=v+'%';
+  if(objectiveTrial){
+    const label=!v?'Exact pathway':v<40?'Goal wording':v<75?'Respond and return':'Explore the concern';
+    $('creativity').setAttribute?.('aria-valuetext',v+'% · '+label);
+    $('creativity-status').textContent=label+' · '+(!v?'AI off':engine?.ready?'Model ready':engineLoading?'Loading · adaptive pathway active':'AI not ready · adaptive pathway active')+'. New wording uses local device speech or local backup when no recording exists.';
+    return
+  }
+  $('creativity-status').textContent=!v?'Exact pathway wording · no AI composition.':$('model').value==='script'?(mobileSafe?'Stable recorded mode · optional Mobile Lite AI in Practice settings.':'Select a local AI engine in Practice settings to use this dial.'):engine?.ready?'Local AI ready · '+(v<35?'subtle rephrasing':v<75?'flexible conversational wording':'maximum natural variation')+'. Protected lines stay fixed.':engineLoading?'Local AI preparing · scripted replies until ready.':mobileSafe?'Mobile safe call: recorded wording until you prepare the optional 137 MB Lite AI.':'Prepare the selected free local AI model. Scripted replies until ready.';
+}
+function replyBudget(j){return j.fast?(j.creativity>0&&engine?.ready?5200:3800):(j.creativity>0&&engine?.ready?(j.creativity>=60?15200:10400):7500)}
+
+function status(text,help){$('status').textContent=text;if(help!==undefined)$('hint').textContent=help}
+function detail(text){$('audio-detail').textContent=text}
+function interim(text=''){const el=$('live-transcript');el.textContent=text?'You · '+text:'';el.hidden=!text}
+function phase(){audio.setPhase(output?.scheduled?'speaker':foreground||output?'thinking':'listen')}
+// Only a recent live packet from the current input can establish listening.
+function inputLive(){return recognizing&&!micMuted&&!paused&&!document.hidden&&audio.inputReady()}
+function state(){
+  const track=audio.stream?.getAudioTracks?.()[0],v=voice.voiceResources();
+  return {context:audio.ctx?.state,track:track?.readyState||'missing',muted:!!track?.muted,userMuted:micMuted,hidden:!!document.hidden,
+    queue:audioQueue.length,queueBytes:audioQueue.reduce((s,j)=>s+(j.record?.samples?.byteLength||0),0),
+    pcmBytes:v.bytes+(lastPlayback?.pcm?.samples.byteLength||0),generation:warmGeneration,
+    workers:Number(!!streaming.worker)+v.workers+backupState().workers+Number(!!engine||!!engineLoading),
+    vad:classifier.backend,runtime:streaming.runtime,rate:audio.ctx?.sampleRate,inputLive:inputLive(),asrReady:streaming.ready||backupState().ready,
+    status:!active?'ended':!inputLive()||!streaming.ready&&!backupState().ready?'paused':output?'speaking':foreground?'processing':'listening'};
+}
+function controls(){
+  const busy=!!foreground||testing||dialing;$('forget').disabled=active||testing;
+  $('call').disabled=!graph||active||busy||mobileSafe&&!!preparing;
+  $('end').disabled=!active&&!testing;
+  $('replay').disabled=!lastEmily||busy||!active;
+  $('speak').disabled=!active;$('speak').textContent='Mute';
+  $('speak').setAttribute?.('aria-pressed',String(micMuted));$('speak').setAttribute?.('aria-label',micMuted?'Unmute microphone':'Mute microphone');
+  $('reconnect').hidden=!active||micMuted||(!paused&&(opening||recognizing&&audio.inputReady())&&(streaming.ready||backupState().ready||!!streamPrepare||backupState().loading));$('reconnect').disabled=micMuted||!!opening;
+  for(const id of ['typed','send'])$(id).disabled=!active||busy;
+  for(const id of ['file','restore','model','input-mode','assets','first','prepare','fallback-download','live-voice'])$(id).disabled=active||testing||!!preparing;
+  $('overlay').disabled=$('drop-overlay').disabled=active||testing;
+  $('review-scenes').hidden=active||testing;
+  $('prepare').disabled||=!!engineLoading||$('model').value==='paired'||hosted($('model').value);
+  $('pair-settings').hidden=$('model').value!=='paired';
+  for(const id of ['pair-url','pair-code','pair-consent','pair-connect','pair-disconnect'])$(id).disabled=active||testing||pairConnecting;
+  $('call').disabled||=pairConnecting||cloudConnecting;
+  const cs=$('cloud-settings');if(cs)cs.hidden=!hosted($('model').value);
+  for(const id of ['cloud-consent','cloud-connect']){const el=$(id);if(el)el.disabled=active||testing||cloudConnecting;}
+  const tryCloud=$('try-cloud');if(tryCloud)tryCloud.hidden=active||!!preparing||!!engine?.ready||hosted($('model').value);
+
+  const waitAI=compact($('model').value)&&creativity()>0&&!engine?.ready&&!active;
+  const callLabel=$('call').querySelector?.('span');if(callLabel)callLabel.textContent=hosted($('model').value)&&!engine?.ready&&!active?'Enable hosted AI':waitAI?(preparing?'Preparing AI…':engineError?'Retry AI':'Prepare AI'):'Start call';
+  const without=$('without-ai');if(without){without.hidden=!waitAI||!!preparing;without.disabled=!!preparing||active}
+
+  if(mobileSafe){$('live-voice').disabled=true;$('fallback-download').disabled=true}
+  $('export').disabled=!history.length;
+  $('diagnostics').disabled=!startTime;
+  $('orb').classList.toggle('active',active);$('lab').classList.toggle('in-call',active);$('lab').classList.toggle('testing',testing);
+  for(const id of ['mic-test','audio-test','sample-test'])$(id).disabled=active||busy;
+  $('engine-state').textContent=$('model').value==='script'?'Adaptive pathway · no language model':engine?.ready?(engine.backend==='cloud'?'Free hosted AI · ':'Local AI · ')+(engine.modelId||engine.backend):engineLoading?'Preparing local AI · pathway ready':engine?.busy?'Local AI working':engineError||engine?.retired?'AI unavailable · pathway ready':engine?.recovering?'Restoring AI · pathway ready':'Pathway ready · AI on standby';
+  creativeUI();
+  $('call-engine').textContent=creativity()===0?'Exact pathway':engine?.ready?'AI ready · '+({'cpu3':'Qwen3 0.6B CPU','cpu':'Qwen2.5 0.5B CPU','mobile':'SmolLM2 135M','gguf350':'Liquid 350M','gguf1200':'Liquid 1.2B','kilo-lightning':'Nemotron Lightning (free hosted)'}[engine.modelId]||engine.modelId||engine.backend):engineLoading||preparing&&compact($('model').value)?'Preparing AI…':compact($('model').value)?engineError?'AI could not start · retry':'AI selected · tap Prepare AI':hosted($('model').value)?'Free hosted AI · connect first':'Adaptive pathway · no AI model ready';
+  const b=backupState();
+  $('asr-state').textContent=streaming.ready?'REALTIME SPEECH READY':b.ready?'WHISPER READY · LOCAL BACKUP':streamPrepare?'Preparing speech '+progressLabel:b.loading?'Preparing local backup':streamError?'Speech unavailable · retry or type':'Speech on standby';
+  $('voice-state').textContent=$('output-mode').value==='neural'?(calibration&&voice.isNeuralVoiceReady()&&!fastMode()&&calibration.ms<=1250?'Emily · clips + measured synthesis':'Emily · recorded lines'):$('output-mode').value==='native'?'Local device speech':'Diagnostic voice';
+}
+function storageNotice(){
+  const id=$('model').value;
+  const size=modelPins[id]?.bytes;
+  const cost=size?' + '+Math.ceil(size/1e6)+' MB of AI weights':id==='cpu'?' + about 512 MB of AI weights':id==='cpu3'?' + about 618 MB of AI weights':id==='gguf350'?' + 219 MB of AI weights':id==='gguf1200'?' + 696 MB of AI weights':id==='mobile'?' + about 137 MB of optional Lite AI weights':'';
+  $('storage').textContent=offline()?'Saved models only · no external model downloads.':
+    'First use can download 52 MB of speech files'+(policy()==='fast'&&!creativity()?'':cost)+'. '+quota;
+}
+navigator.storage?.estimate?.().then(({quota:limit,usage})=>{
+  if(Number.isFinite(limit-usage))quota='Estimated available browser storage '+Math.floor((limit-usage)/1e6)+' MB.';
+  storageNotice();
+}).catch(()=>{});
+function ready(note){
+  phase();controls();
+  if(!active||output||foreground||dialing)return;
+  if(micMuted)return status('Microphone muted','Your replies stay private until you unmute. You can type at any time.');
+  if(paused||document.hidden)return status('Audio paused',note||'Tap Resume audio or type your reply.');
+  if(!inputLive())return status('Connecting microphone…',note||'Allow microphone access or type your reply.');
+  if(!streaming.ready&&!backupState().ready)return status(streamPrepare||backupState().loading?'Speech is preparing…':'Speech unavailable',note||'You can type while speech prepares. Use Resume audio to retry.');
+  status('Listening…',note||'Speak naturally. You can interrupt Emily or mute at any time.');
+}
+function bubble(role,content){
+  const entry={role,content,time:new Date().toISOString(),node:node?.name||node?.id};
+  history.push(entry);
+  const el=document.createElement('article');el.className='bubble '+(role==='assistant'?'emily':'user');
+  const label=document.createElement('small');label.textContent=role==='assistant'?'Emily':'You';
+  const p=document.createElement('p');p.textContent=content;el.append(label,p);
+  const log=$('log'),follow=log.scrollHeight-log.scrollTop-log.clientHeight<48||role==='user';
+  log.querySelector('.empty')?.remove();log.append(el);
+  if(follow||!Number.isFinite(log.clientHeight))log.scrollTop=log.scrollHeight;
+  if(log.children.length>150)log.firstElementChild?.remove();
+  return {entry,label}
+}
+function displayPath(n,why){$('route').textContent=n?.name||n?.id||'Ready';trace.push({node:n?.name||n?.id,reason:why})}
+function download(data,name){
+  const u=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'})),a=document.createElement('a');
+  a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),2000)
+}
+const bars=Array.from({length:32},()=>{const el=document.createElement('i');$('spectrum').append(el);return el});
+const reduce=window.matchMedia?.('(prefers-reduced-motion: reduce)');
+let meterAt=0,levelAt=0;
+function drawMeter(kind,bands,level){
+  const clock=now(),gap=reduce?.matches?300:55;
+  const db=Math.max(-90,Math.round(20*Math.log10(Math.max(level,.00003))));
+  if(kind==='mic'&&clock-levelAt>=gap){
+    levelAt=clock;const live=testingMic?audio.micAnalyser:inputLive();
+    $('mic-live').textContent=micMuted?'MIC MUTED':live?'MIC LIVE · '+db+' dBFS':'MIC OFF';
+    $('mic-live').className='mic-live '+(live?'on':'');
+    $('mic-live-bar').style.width=(live?Math.min(100,Math.sqrt(level)*270):0)+'%';
+  }
+  const source=audio.playing?'speaker':output?.via==='device'?'native':audio.micAnalyser?'mic':'idle';
+  if(clock-meterAt<gap||kind!==(source==='speaker'?'speaker':'mic'))return;
+  meterAt=clock;$('spectrum').className='spectrum '+source;
+  $('audio-source').textContent=source==='speaker'?'Emily · audio output':source==='native'?'Device voice':source==='mic'?'Your microphone':'Audio idle';
+  $('audio-level').textContent=source==='native'?'Activity only':source==='idle'?'— dB':db+' dBFS';
+  for(let i=0;i<bars.length;i++)bars[i].style.height=(source==='native'?12:Math.max(4,Math.min(72,4+bands[i]*68)))+'px';
+}
+const classifier=new SpeechGate();
+void classifier.prepare?.();
+const streaming=new IncrementalASR({
+  preferSingleThread:mobileSafe,
+  onPartial:livePartial,
+  onFinal:(text,meta)=>{speechRepairs=0;const j=segments.get(meta?.id);if(j&&text){j.partial=text;j.stable=true}},
+  onError:()=>{streamError=true},
+  onHealth:ev=>{
+    if(ev.kind==='failed'){streamError=true;controls();if(active&&!streamPrepare)repairPrimary()}
+    if(ev.kind==='retry')detail('Retrying speech with a single thread.');
+  }
+});
+const audio=new AudioLab({
+  onMeter:drawMeter,onRecord:endSegment,onSegmentStart:startSegment,onSegmentAudio:audioSegment,onSegmentCancel:cancelSegment,
+  classifySpeech:(data,rate,p,out)=>classifier.classify(data,rate,p,out),
+  endpoint:info=>{const j=segments.get(info.id);return endpointMs({...info,text:j?.partial||'',stable:j?.stable,lastChangeAt:j?.lastChangeAt,
+    progress:streaming.stats?.(info.id),fast:j?.fast??fastMode(),questionExpected:/\?\s*$/.test(lastEmily)})},
+  onFrame:({generation})=>{if(active&&!micMuted&&generation===audio.captureId)book.pulse(captureGen)},
+  onHealth:audioHealth,onState:msg=>{if(!active||!output)detail(msg)}
+});
+const book=new TurnBook({state,terminal:retire});
+const alive=j=>book.valid(j)&&j.session===book.session;
+function make(kind){
+  const j=book.start(kind,fastMode());
+  Object.assign(j,{...score.snapshot($),mode:policy(),creativity:creativity(),voice:$('output-mode').value,rate:Number($('rate').value)||1,alternate:$('alternate').checked});
+  return j;
+}
+function retire(j,why){
+  clearTimeout(j.nativeFallbackTimer);j.voiceAttempt=(j.voiceAttempt||0)+1;
+  if(j.segId!=null){
+    segments.delete(j.segId);try{streaming.cancel(j.segId)}catch{}
+    if(activeSegment===j){activeSegment=null;interim()}
+  }
+  if(j.backup){resetBackup();if(active&&!micMuted)recoverSpeech()}
+  if(j.generating&&why!=='ok'){voice.releaseVoice();calibration=null}
+  const idx=audioQueue.indexOf(j);if(idx>=0)audioQueue.splice(idx,1);
+  if(foreground===j)foreground=null;
+  const wasSpeaker=output===j;
+  if(wasSpeaker){
+    output=null;speakerEndedAt=now();
+    if(why!=='ok'){audio.stopSpeaker({fade:why==='replaced'&&j.barged===true});if(j.via==='device')try{speech.cancel()}catch{}}
+    if(j.message){
+      const tag=why==='ok'?'completed':why==='replaced'||j.signalAt?'interrupted':'text only';
+      j.message.entry.delivery=tag;
+      j.message.label.textContent=tag==='completed'?'Emily':'Emily · '+tag;
+    }
+    if(why==='ok'&&active)practice=markDelivered(practice,j.line);
+  }
+  if(!active)return;
+  if(j.close&&wasSpeaker&&why!=='end'&&why!=='replaced'){hangup(why==='ok'?'Emily ended the call':'Call ended · last line shown in transcript');return}
+  if(['noStart','noEnd','noSignal','unavailable','error','noRoute','noFinal','expired'].includes(why)){
+    detail(wasSpeaker?'Voice interrupted. The transcript is available. Replay or choose a local voice.':'I missed that turn. Please repeat or type your reply.');
+  }
+  if(wasSpeaker&&why!=='ok'&&!j.signalAt)$('call-voice').textContent='Text only · no audio';
+  if(wasSpeaker&&why!=='ok'&&!j.signalAt&&j.endpoint)$('response-timing').textContent='No voice start confirmed · '+Math.round(now()-j.endpoint)+' ms since endpoint';
+  if(!activeSegment)interim();
+  if(!micMuted&&!paused)queueMicrotask(drain);
+  ready();
+}
+function stopOutput(why='replaced'){if(output)book.finish(output,why)}
+function clearInput(reason){
+  micRevision++;speculation?.abort();speculation=null;
+  for(const j of [...book.jobs])if(j!==output&&(j.segId!=null||reason==='end'||reason==='hidden'))book.finish(j,reason);
+  activeSegment=null;segments.clear();audioQueue.length=0;classifier.reset?.();interim();audio.duck?.(false);
+  captureGen=book.bind();
+}
+function drain(){
+  if(!active||micMuted||paused||foreground)return;
+  const j=audioQueue.shift();if(!j)return;
+  if(!alive(j)||now()-j.endpoint>3000){book.finish(j,'expired');return}
+  void handleRecording(j);
+}
+
+function startSegment(info){
+  if(!active||paused||micMuted||dialing)return;
+  const j=make('onset');
+  Object.assign(j,{segId:info.id,dialogueRev,overlap:!!info.overlap,speaker:output,speakerText:lastEmily,partial:'',stable:false,voicedMs:0,
+    startedAt:now(),onsetAt:info.onsetAt||now(),elapsedMs:0,barge:false,recognition:true});
+  book.phase(j,'state',91000,'expired');
+  activeSegment=j;segments.set(info.id,j);
+  try{streaming.start(info.id);streaming.push(info.samples,16000,info.id)}catch{j.recognition=false}
+  if(!output)interim('…');
+}
+function audioSegment(info){
+  const j=segments.get(info.id);if(!j)return;
+  j.voicedMs=info.voicedMs;j.elapsedMs=info.elapsedMs;j.echoLikely=!!info.echoLikely;j.independentSpeech=info.independentSpeech;
+  if(j.recognition)try{streaming.push(info.samples,16000,info.id)}catch{j.recognition=false}
+}
+function cancelSegment(id){const j=segments.get(id);if(j)book.finish(j,'noise');audio.duck?.(false)}
+function preload(text,name,alternate,signal){
+  if(!text||$('output-mode').value!=='neural'||navigator.connection?.saveData===true)return;
+  void voice.cachedNeuralSpeech(text,{node:name,alternate,signal,deadline:now()+900}).catch(()=>{});
+}
+function overlap(j,text,partial){
+  const s=j.speaker;
+  const fraction=s?.signalAt&&s?.duration?Math.min(1,(now()-s.signalAt)/s.duration):null;
+  const audibleText=fraction==null?undefined:j.speakerText.slice(0,Math.ceil(j.speakerText.length*fraction));
+  return assessOverlap({text,partial,stable:j.stable,overlap:j.overlap,speakerText:j.speakerText,audibleText,
+    speakerEndedAt:s===output?0:speakerEndedAt,voicedMs:j.voicedMs,elapsedMs:j.elapsedMs,startedAt:j.startedAt,
+    onsetAt:j.onsetAt,echoLikely:j.echoLikely,independentSpeech:!!j.independentSpeech,questionExpected:/\?\s*$/.test(j.speakerText)&&fraction>=.87});
+}
+function livePartial(text,meta){
+  if(sampleSegmentId&&meta?.id===sampleSegmentId){interim(text);return}
+  const j=segments.get(meta?.id);if(!j||!active||micMuted||paused||!text||j!==activeSegment)return;
+  const prior=j.partial;
+  if(!prior)book.mark(j,'partial','primary');
+  j.stable=stablePrefix(prior,text);
+  if(prior.toLowerCase().replace(/\W/g,'')!==text.toLowerCase().replace(/\W/g,''))j.lastChangeAt=now();
+  j.partial=text;interim(text);
+  if(j.dialogueRev===dialogueRev&&!j.overlap&&j.stable&&!j.speculated&&streaming.stats(j.segId)?.backlogMs<300){
+    const selected=fastRoute(graph,node,text,practice);const line=selected?.node&&literalReply(selected.node,vars);
+    if(line){j.speculated=true;speculation?.abort();speculation=new AbortController();preload(line,selected.node.name,j.alternate,speculation.signal)}
+  }
+  if(j.overlap&&j.speaker===output&&output&&!j.barge){
+    if(overlap(j,text,true)==='yield'&&!output.close){
+      j.barge=true;output.barged=true;stopOutput();status('Listening…','Go ahead. I heard you interrupt.');
+    }else if(j.stable&&j.voicedMs>350&&!j.echoLikely&&$('duck').checked)audio.duck?.(true);
+  }
+}
+function endSegment(record){
+  audio.duck?.(false);
+  const j=segments.get(record.id);
+  if(!j||!active||micMuted||paused)return;
+  if(activeSegment===j)activeSegment=null;
+  Object.assign(j,{record,endpoint:now(),voicedMs:record.voicedMs,elapsedMs:record.elapsedMs,echoLikely:!!record.echoLikely});
+  j.quiet=record.quietMs;j.progress=streaming.stats(j.segId);
+  if(!record.heard||!record.samples?.length)return book.finish(j,'noise');
+  if(output?.close)return book.finish(j,'end');
+  j.replyBy=j.endpoint+replyBudget(j);
+  book.phase(j,'endpoint',3150,'noFinal','primary');
+  if(foreground){
+    const bytes=record.samples.byteLength;
+    while(audioQueue.length&&(audioQueue.length>=2||state().queueBytes+bytes>2400000))book.finish(audioQueue[0],'overflow');
+    if(bytes>2400000){detail('Please repeat the last point in a shorter phrase.');return book.finish(j,'overflow')}
+    audioQueue.push(j);book.mark(j,'queued');
+  }
+  j.result=j.recognition?streaming.finish(j.segId,{timeoutMs:1350}).then(text=>({text}),error=>({error})):Promise.resolve({error:true});
+  if(!foreground)void handleRecording(j);
+  else void j.result.then(result=>{
+    // A confirmed stop is a call control. It must not wait behind inference,
+    // expire as queued speech or be interpreted against a subsequent question.
+    const i=audioQueue.indexOf(j);
+    if(i<0||!alive(j)||!active||micMuted||paused||output?.close||!isStop(normalized(result.text)))return;
+    audioQueue.splice(i,1);
+    if(foreground)book.finish(foreground,'replaced');
+    for(const older of [...audioQueue])book.finish(older,'stale');
+    void handleRecording(j);
+  }).catch(()=>book.finish(j,'error'));
+}
+async function handleRecording(j){
+  if(!alive(j))return;
+  foreground=j;phase();controls();
+  if(!output)status('Recognizing your words…','Finishing this turn.');
+  try{
+    const r=await bounded(j.result,Math.max(1,1370-(now()-j.endpoint)),j.abort.signal).catch(()=>({error:true}));
+    if(!alive(j))return;
+    let text=(r.text||'').trim(),via='primary';
+    if(!text){
+      if(r.error?.name==='TimeoutError'||r.error&&now()-j.endpoint>=1340)book.mark(j,'timeout','primary','noFinal');
+      if(j.record.weak||j.echoLikely||(!r.error&&!j.partial&&j.voicedMs<550))return book.finish(j,'noise');
+      if(!backupState().ready){
+        if(r.error&&!streaming.ready&&!streamPrepare)repairPrimary();
+        if(r.error&&j.voicedMs>300)return book.finish(j,'noFinal');
+        return book.finish(j,'silent');
+      }
+      via='backup';book.mark(j,'fallback','backup');j.backup=true;
+      try{text=String(await transcribe(j.record.samples,undefined,Math.max(1,Math.min(1650,j.endpoint+3030-now())))||'').trim()}finally{j.backup=false;if(!backupState().ready&&!streaming.ready){retryAt=0;recoverSpeech()}}
+    }
+    if(!alive(j))return;
+    if(!text)return book.finish(j,'silent');
+    j.record=null;j.final=now();book.mark(j,'final',via);j.asr=via;
+    if(!activeSegment)interim();
+    // Never use a response captured before a new prompt to answer that prompt.
+    // A clear request to end the call remains valid across prompt boundaries.
+    const stopping=isStop(normalized(text));
+    if(!stopping&&j.dialogueRev!==dialogueRev){
+      detail('I heard more before the next question. Please repeat that part.');
+      return book.finish(j,'stale');
+    }
+    if(!stopping&&j.overlap&&!j.barge){
+      let decision=overlap(j,text,false);
+      if(decision==='ambiguous'&&engine?.ready&&j.mode!=='fast'){
+        try{
+          const result=await infer(j,turnContextPrompt(j.speakerText,lastEmily,text),8,0,{choiceCodes:['I','A','U']},j.fast?450:750);
+          decision=result==='I'?'yield':result==='A'?'acknowledgment':'ambiguous'
+        }catch{}
+      }
+      if(!alive(j))return;
+      if(decision!=='yield'){
+        if(decision==='ambiguous')detail('I’m unsure whether you wanted to interrupt. Please repeat if needed.');
+        return book.finish(j,decision==='ambiguous'?'ambiguous':j.echoLikely?'echo':'feedback');
+      }
+    }
+    await submit(text,j);
+  }catch{if(alive(j))book.finish(j,'error')}
+}
+
+function audioHealth(e){
+  if(!active)return;
+  book.mark(null,e.kind==='repairing'?'repair':'state');
+  if(['repairing','interrupted','failed'].includes(e.kind)){
+    paused=true;recognizing=false;clearInput('interrupted');
+    if(output&&audio.ctx?.state!=='running')stopOutput('interrupted');
+    ready('Audio interrupted. Resume if it does not reconnect automatically.');
+  }else if(e.kind==='input-ready'&&e.generation===audio.captureId&&!micMuted&&!document.hidden&&audio.duplex){
+    paused=false;recognizing=true;ready();return
+  }else if(['recovered','resumed'].includes(e.kind)&&!micMuted&&!document.hidden&&audio.duplex){
+    paused=false;recognizing=true;captureGen=book.bind();ready()
+  }
+  if(e.reason)detail(e.reason)
+}
+async function openDuplex(){
+  if(!active||micMuted||document.hidden||opening)return opening;
+  const rev=micRevision,session=book.session;
+  paused=false;recognizing=false;captureGen=book.bind();
+  const p=(async()=>{
+    try{
+      await bounded(audio.start({record:true,duplex:true}),15000);
+      if(!active||session!==book.session||rev!==micRevision||micMuted)return;
+      if(!audio.duplex)throw Error('No microphone');
+      recognizing=true;paused=false;phase();
+    }catch{
+      if(!active||session!==book.session||rev!==micRevision)return;
+      audio.stop(false,false);paused=true;recognizing=false;
+      detail('Microphone unavailable. Check Safari permissions, then tap Resume audio.');
+    }
+  })();
+  opening=p;controls();
+  try{await p}finally{if(opening===p){opening=null;ready()}}
+}
+function prepareStreaming(){
+  if(streaming.ready)return Promise.resolve(true);
+  if(streamPrepare)return streamPrepare;
+  streaming.allowDownload=!offline();streamError=false;progressLabel='';
+  const p=Promise.resolve().then(()=>streaming.prepare(p=>{
+    const value=Math.min(100,Math.floor(p.progress||0));
+    const label=value+'% · '+(p.phase==='cache'?'checking saved files':'loading');
+    if(label!==progressLabel){progressLabel=label;controls()}
+  })).then(()=>{retryCount=0;return streaming.ready})
+    .catch(()=>{streamError=true;return false})
+    .finally(()=>{if(streamPrepare===p)streamPrepare=null;controls();ready()});
+  streamPrepare=p;controls();return p
+}
+function repairPrimary(){
+  if(!active||streamPrepare||streaming.ready||backupState().ready||backupState().loading)return;
+  if(speechRepairs>=1){recoverSpeech();return}
+  speechRepairs++;book.mark(null,'retry','primary');
+  const session=book.session;
+  void prepareStreaming().then(ok=>{if(!ok&&active&&book.session===session)recoverSpeech()});
+}
+function recoverSpeech(){
+  if(mobileSafe){if(!streaming.ready)detail('Speech is unavailable. Resume audio or type; the large backup model is disabled on mobile.');return}
+  if(offline()||streamPrepare||backupState().loading||backupState().ready||streaming.ready)return;
+  if(now()<retryAt||retryCount>=2)return;
+  retryAt=now()+6000;retryCount++;
+  const session=book.session;
+  const job=prepareTranscription().catch(()=>{streamError=true}).finally(()=>{
+    if(active&&book.session===session&&!backupState().ready&&!streaming.ready)streamError=true;
+    ready();controls()
+  });
+  controls();return job
+}
+function warmAI(id,explicit){
+  if(id==='script'||id==='paired'||hosted(id))return;
+  if(mobileSafe&&(!explicit||active||!allowedMobileModel(id)))return;
+  if(engineLoading)return engineLoading;
+  if(engine?.ready&&id===engineId&&(!explicit||id===engine.modelId))return;
+  const old=engine;engine=null;engineId=id;engineError=false;modelErrorText='';
+  modelAbort?.abort();modelAbort=new AbortController();
+  const generation=++warmGeneration,signal=modelAbort.signal;
+  runtimeMark('model:'+id);
+  $('progress').hidden=false;
+  const task=(async()=>{
+    if(old)await bounded(old.unload?.(),2500).catch(()=>{});
+    if(signal.aborted)return;
+    const loaded=await loadWithRecovery(id,{signal,generationTimeoutMs:13000,preferCached:!explicit,allowDownload:!offline(),
+      allowFallbackDownload:!mobileSafe&&!offline()&&$('fallback-download').checked,
+      onProgress:p=>{if(generation===warmGeneration)$('progressbar').style.width=Math.min(100,Math.max(0,p.progress*100||0))+'%'},
+      onStatus:t=>{if(generation===warmGeneration)$('engine-state').textContent=t}});
+    if(generation!==warmGeneration){await loaded.unload?.();return}
+    engine=loaded;
+    if(compact(id)&&mobileSafe){$('pace').value=id==='gguf1200'?'regular':'fast';$('reasoning').value='regular'}
+  })().catch(e=>{if(generation===warmGeneration){engineError=true;modelErrorText=String(e?.message||e).slice(0,300)}})
+   .finally(()=>{if(generation===warmGeneration){engineLoading=null;$('progress').hidden=true;if(!engine?.ready&&!active)runtimeMark(null);controls()}});
+  engineLoading=task;controls();return task
+}
+function startPreparation(explicit=false){
+  const id=$('model').value;
+  if(preparing)return preparing;
+  if(explicit){retryCount=0;retryAt=0}
+  const task=(async()=>{
+    const ok=await prepareStreaming();
+    if(!ok)await recoverSpeech();
+    if($('model').value!==id)return;
+    if(id!=='script'&&id!=='paired'&&!hosted(id)&&(explicit||!objectiveTrial&&!mobileSafe&&(policy()!=='fast'||creativity()>0)))await warmAI(id,explicit);
+    if(!mobileSafe&&explicit&&$('live-voice').checked&&!calibration){
+      await voice.prepareNeuralVoice(undefined,{allowDownload:!offline()});
+      const t=now();await voice.neuralSpeech('Of course.','emily',undefined,{skipCache:true});
+      calibration={ms:now()-t};
+      if(calibration.ms>1250)voice.releaseVoice();
+      detail(calibration.ms>1250?'Live voice is slow here. Recorded lines keep priority.':'Live voice measured and ready.');
+    }
+  })().catch(()=>detail('An optional model could not start. Recorded lines remain available.'))
+    .finally(()=>{if(preparing===task)preparing=null;controls()});
+  preparing=task;controls();return task
+}
+async function infer(j,messages,max,temperature,opts={},override){
+  messages=score.toneFor(j,messages,opts);
+  const current=engine;
+  if(!alive(j)||!current?.ready)throw Error('Model unavailable');
+  const quality=j.mode==='deep'?1.3:j.mode==='fast'?.7:1;
+  const budget=Math.min(override??(opts.creative?(j.fast?3200:j.creativity>=60?12000:8000):(j.fast?1450:4200))*quality,j.replyBy-now()-(opts.creative?850:700));
+  if(budget<160)throw Error('No inference budget');
+  book.mark(j,'model','model');
+  const res=await bounded(current.chat.completions.create({messages,max_tokens:Math.ceil(max*quality)+(opts.creative?0:8),temperature,
+    ...opts,timeoutMs:Math.floor(budget),signal:j.abort.signal,onFirstToken:()=>book.mark(j,'token','model')}),budget+100,j.abort.signal);
+  if(!alive(j)||engine!==current||res.choices?.[0]?.finish_reason==='length')throw Error('Invalid response');
+  return String(res.choices?.[0]?.message?.content||'').trim()
+}
+
+function timing(j){
+  if(!j.endpoint)return;
+  const dt=(a,b)=>Math.round(a-b)+' ms';
+  $('response-timing').textContent=(j.asr?('Final '+dt(j.final,j.endpoint)+' · '):'')+'Decision '+dt(j.routeAt,j.final||j.endpoint)+
+    (j.signalAt?' · '+(j.via==='device'?'Device start':'First signal')+' '+dt(j.signalAt,j.endpoint)+' after endpoint':' · Waiting for voice');
+}
+function audible(j,at){
+  if(!alive(j)||j.signalAt)return;
+  j.signalAt=at;timing(j);book.phase(j,j.via==='device'?'nativeStart':'signal',j.duration+2500,'noEnd',j.via);
+  $('call-voice').textContent=(j.via==='device'?'Device voice':j.via==='generated'?'Emily · generated voice':j.via==='cache'?'Emily · recorded voice':(j.emergencyTried?'Local backup voice':'Diagnostic voice'))+(j.delivery||'');
+  status('Emily speaking…',j.via==='device'?'Local device voice. Its waveform is unavailable.':'You can interrupt or speak when she pauses.');
+}
+function completed(j){
+  if(!alive(j))return;
+  book.mark(j,'outputEnd',j.via);
+  book.finish(j,j.signalAt?'ok':'noSignal');
+}
+// A novel AI answer must have an audible route even where a device lists
+// no local speech voices (or a native utterance silently fails to start).
+// Keep the preferred human-like cached/device voices; the compact local
+// synthesizer is an emergency path, never represented as Emily's custom voice.
+async function emergencyVoice(j){
+  if(!alive(j)||output!==j||j.signalAt||j.emergencyTried)return;
+  j.emergencyTried=true;clearTimeout(j.nativeFallbackTimer);
+  j.voiceAttempt=(j.voiceAttempt||0)+1;
+  if(j.via==='device')try{speech?.cancel()}catch{}
+  j.via='diagnostic';j.scheduled=false;phase();
+  const current=()=>alive(j)&&output===j&&!j.signalAt,signal=j.abort.signal;
+  book.mark(j,'fallback','diagnostic');book.phase(j,'prepare',5600,'noStart','diagnostic');
+  status('Preparing backup voice…','Emily’s recording and local device voice are unavailable.');
+  try{
+    const ctx=await bounded(audio.unlock(),1000,signal);
+    const {renderFastVoice}=await bounded(import('./fast-voice.js'),3500,signal);
+    if(!current())return;
+    const b=await bounded(ctx.decodeAudioData(renderFastVoice(j.line,j.rate)),1000,signal);
+    if(!current())return;
+    const p={samples:b.getChannelData(0),sampleRate:b.sampleRate};
+    if(!p.samples.length)throw Error('Empty backup audio');
+    j.scheduled=true;j.duration=1000*p.samples.length/p.sampleRate;phase();
+    book.phase(j,'scheduled',1800,'noSignal','diagnostic');
+    detail('Local backup voice · not Emily’s recording');
+    const started=await audio.play(p.samples,p.sampleRate,()=>completed(j),1,{isCurrent:()=>alive(j)&&output===j,onFirstOutput:({at})=>audible(j,at)});
+    if(started===false&&alive(j))book.finish(j,'unavailable');
+  }catch{if(alive(j))book.finish(j,'unavailable')}
+}
+function device(j){
+  if(!alive(j))return;
+  if(j.voice==='neural'&&$('emily-only').checked)return book.finish(j,'unavailable');
+  const recover=()=>j.voice==='neural'&&!j.signalAt&&!j.emergencyTried?void emergencyVoice(j):book.finish(j,'unavailable');
+  if(!speech||!window.SpeechSynthesisUtterance)return recover();
+  const u=new SpeechSynthesisUtterance(voice.pronounce(j.line));
+  const v=configureNativeUtterance(u,speech.getVoices(),$('voice').value,j.rate);
+  if(v?.localService!==true)return recover();
+  const hints=score.planFor(j,node,vars,literalReply);
+  if(hints){score.nativeHints(u,hints);j.delivery=' · '+j.preset+' · device hints only'}
+  const attempt=j.voiceAttempt=(j.voiceAttempt||0)+1;
+  const current=()=>alive(j)&&output===j&&j.voiceAttempt===attempt;
+  j.via='device';j.duration=Math.min(65000,Math.max(6500,j.line.length*110/j.rate));
+  j.scheduled=true;phase();book.phase(j,'scheduled',j.voice==='neural'?2300:1800,'noStart','device');
+  if(j.voice==='neural')j.nativeFallbackTimer=setTimeout(()=>{if(current()&&!j.signalAt)recover()},1450);
+  u.onstart=()=>{if(current()){clearTimeout(j.nativeFallbackTimer);audible(j,now())}};
+  u.onend=()=>{if(current()){clearTimeout(j.nativeFallbackTimer);if(!j.signalAt&&j.voice==='neural')recover();else completed(j)}};
+  u.onerror=()=>{if(current()){clearTimeout(j.nativeFallbackTimer);recover()}};
+  detail('Device playback · '+nativeVoiceLabel(v)+(hints?' · device hints only':''));
+  try{speech.speak(u)}catch{if(current())recover()}
+}
+async function speak(j){
+  const isCurrent=()=>alive(j)&&output===j;
+  const signal=j.abort.signal;
+  const until=now()+(j.fast?1850:3400);
+  book.phase(j,'prepare',Math.max(1,until-now()),'noStart');
+  status('Preparing Emily’s voice…','Your microphone stays available.');
+  if(j.voice==='native')return device(j);
+  try{
+    let p=j.replayPCM;
+    if(j.voice==='fast'){
+      const ctx=await bounded(audio.unlock(),900,signal);
+      const {renderFastVoice}=await bounded(import('./fast-voice.js'),1000,signal);
+      if(!isCurrent())return;
+      const b=await ctx.decodeAudioData(renderFastVoice(j.line,j.rate));
+      p={samples:b.getChannelData(0),sampleRate:b.sampleRate};j.via='diagnostic'
+    }else{
+      if(!p)p=await voice.cachedNeuralSpeech(j.line,{node:node.name,alternate:j.alternate,signal,deadline:Math.min(until,now()+(j.fast?650:1100))});
+      if(!isCurrent())return;
+      if(!p&&!j.fast&&!j.close&&$('live-voice').checked&&voice.isNeuralVoiceReady()&&calibration&&calibration.ms*Math.max(1,j.line.length/16)<until-now()-400){
+        try{
+          j.generating=true;
+          p=await bounded(voice.neuralSpeech(j.line,'emily',undefined,{skipCache:true}),until-now()-350,signal);
+        }catch{if(isCurrent()){voice.releaseVoice();calibration=null}}
+        finally{j.generating=false}
+      }
+      if(!isCurrent())return;
+      if(!p){book.mark(j,'fallback',$('emily-only').checked?'text':'device');return device(j)}
+      if(!p.cached&&!j.replayPCM){const safe=conditionNeural(p.samples,p.sampleRate);p={...p,samples:safe.samples}}
+      j.via=p.cached?'cache':'generated';
+      if(!j.replayPCM&&(j.preset!=='original'||j.interpret)){
+        const take=p.cached?voice.takeFor(j.line,{node:node.name,alternate:j.alternate}):null;
+        const plan=score.planFor(j,node,vars,literalReply,take);
+        if(plan){const rendered=await score.processPCM(p,plan,j,until,isCurrent);if(!isCurrent())return;p=rendered.p;j.delivery=score.status(plan,rendered)}
+      }
+      lastPlayback={line:j.line,pcm:p,alternate:j.alternate,delivery:j.delivery};
+    }
+    if(!isCurrent())return;
+    j.scheduled=true;phase();
+    const rate=j.via==='diagnostic'?1:j.rate;
+    j.duration=1000*p.samples.length/p.sampleRate/rate;
+    book.phase(j,'scheduled',Math.max(1,Math.min(1400,until-now())),'noSignal',j.via);
+    detail((j.via==='cache'?'Emily · recorded neural voice':j.via==='generated'?'Emily · local synthesis':'Diagnostic speech')+(j.delivery||''));
+    const started=await audio.play(p.samples,p.sampleRate,()=>completed(j),rate,{isCurrent,onFirstOutput:({at})=>audible(j,at)});
+    if(started===false&&isCurrent())book.finish(j,'unavailable');
+  }catch{
+    if(!isCurrent())return;
+    audio.stopSpeaker();book.mark(j,'fallback',$('emily-only').checked?'text':'device');device(j);
+  }
+}
+function deliver(j,line,close=false,replay=false){
+  if(!alive(j))return;
+  if(foreground===j)foreground=null;
+  output=j;j.line=line;j.close=close;j.routeAt=now();
+  if(!replay){dialogueRev++;lastEmily=line;j.message=bubble('assistant',line)}
+  if(lastPlayback?.line===line&&(replay||j.repeat)){j.replayPCM=lastPlayback.pcm;j.delivery=lastPlayback.delivery}
+  else lastPlayback=null;
+  phase();controls();timing(j);void speak(j).catch(()=>book.finish(j,'error'));
+  if(audioQueue.length)queueMicrotask(drain);
+}
+async function submit(utterance,j){
+  if(!active||dialing||!utterance.trim()||output?.close||(!j&&foreground)){
+    if(j&&alive(j))book.finish(j,'stale');
+    return;
+  }
+  if(!j){j=make('typed');j.endpoint=now();j.replyBy=j.endpoint+replyBudget(j)}
+  if(!alive(j))return;
+  if(output&&j.overlap&&output===j.speaker)output.barged=true;
+  stopOutput();foreground=j;phase();
+  book.phase(j,'route',Math.max(1,j.replyBy-now()-400),'noRoute');
+  bubble('user',utterance);status('Emily thinking…','Choosing a response within the pathway.');controls();
+  j.distress=/\b(?:passed away|lost my job|bereavement|laid off|grieving)\b/i.test(utterance);
+  const input={graph,node,utterance,vars,practice,history,lastEmily,reasoning:j.mode,creativity:j.creativity,strictScript:true,backend:engine?.backend,complete:engine?.ready?(...args)=>infer(j,...args):undefined};
+  try{
+    let turn;
+    if(objectiveTrial){
+      if(j.creativity&&engine?.ready)status('Emily thinking…','Checking the objective and your last reply.');
+      turn=await goalTurn({...input,signal:j.abort.signal,budgetMs:Math.max(1,j.replyBy-now()-850)});
+    }else{
+    try{turn=await resolveTurn(input)}
+    catch{if(!alive(j))return;turn=fallbackTurn(input);book.mark(j,'fallback','script');j.fallback=true}
+    if(!alive(j))return;
+    if(j.creativity>0&&engine?.ready)status('Emily composing…','Local AI is personalizing her reply. Your microphone stays open.');
+    turn=await composeTurn(input,turn);
+    }
+    if(!alive(j))return;
+    if(!turn.response||!turn.selected?.node)throw Error('Missing route');
+    // Routing and all protected words still belong to v11. Style is presentation only.
+    j.neutral=!!(turn.stop||turn.selected.returning||turn.selected.repeat||turn.selected.replay||turn.selected.global||turn.selected.line||turn.creativeState==='protected'&&/control|private|boundary|inventory|declined|pause|distress|invalid-input/.test(turn.basis||'')||[5,12,13,35,39,40,41,44,50,51,55,56,60,61].includes(turn.selected.node.index)||(turn.selected.node.index>=14&&turn.selected.node.index<=34)||turn.selected.node.index===42);
+    if(['generated','assisted'].includes(turn.creativeState)&&!score.isPlain(turn.response)){const safe=await goalTurn({...input,complete:undefined});turn={...safe,creativeState:'rejected'};j.neutral=true;}
+    if(turn.mode.includes('fallback')&&!j.fallback)book.mark(j,'fallback','script');
+    practice=turn.practice;node=turn.selected.node;j.repeat=turn.selected.repeat||turn.selected.replay;
+    displayPath(node,turn.mode);
+    const via=turn.mode.startsWith('ai-')?'model':turn.mode==='exact'?'exact':'script';
+    book.mark(j,'route',via);
+    $('decision').textContent=(j.fast?'Fast':'Regular')+' · '+(via==='model'?'Local AI':turn.mode==='repair'?'Clarification':turn.mode.includes('fallback')?'Pathway fallback':'Authored route');
+    if(turn.creativeState==='generated'||turn.creativeState==='assisted'){
+      $('decision').textContent=(j.fast?'Fast':'Regular')+' · '+(turn.creativeState==='generated'?'AI-generated':'AI-assisted')+' · '+j.creativity+'%';
+      book.mark(j,'route','model');
+    }else if(j.creativity>0&&turn.creativeState!=='protected'){
+      $('decision').textContent+=(turn.creativeState==='unavailable'?' · AI not ready':turn.creativeState==='timeout'?' · AI timed out':' · AI wording rejected')+'; pathway used';
+    }else if(j.creativity>0&&turn.creativeState==='protected')$('decision').textContent+=' · protected wording';
+    if(objectiveTrial){
+      const source={script:'Script · 0%',generated:'AI-generated',assisted:'AI-assisted',adaptive:'Adaptive · no generated wording',protected:'Grounded pathway',rejected:'Script · guard rejected wording',timeout:'Script · deadline',unavailable:'Script · model unavailable'}[turn.creativeState];
+      j.wordsSource=source;$('call-words').textContent=source;
+      $('decision').textContent=(j.fast?'Fast':'Regular')+' · '+source+' · '+(turn.stop?'ended':turn.selected.key==='0'?'held':'route '+node.index);
+      if(['rejected','timeout','unavailable','adaptive'].includes(turn.creativeState))book.mark(j,'fallback','script');
+    }
+    deliver(j,turn.response,turn.stop||/end call/i.test(node.type));
+  }catch{book.finish(j,'noRoute')}
+}
+function updateClock(){
+  const seconds=Math.max(0,Math.floor((Date.now()-connectedAt)/1000));
+  $('call-clock').textContent=String(Math.floor(seconds/60)).padStart(2,'0')+':'+String(seconds%60).padStart(2,'0');
+}
+function finishDial(session){
+  if(!active||!dialing||session!==book.session||document.hidden)return;
+  dialing=false;ring?.cancel();ring=null;connectedAt=Date.now();$('call-clock').hidden=false;updateClock();
+  clearInterval(callClock);callClock=setInterval(updateClock,1000);callClock.unref?.();
+  const j=make('greeting');$('call-words').textContent='Greeting';$('call-voice').textContent='';deliver(j,scriptedText(node,vars));
+}
+function begin(){
+  if(!graph||active||testing||preparing&&mobileSafe)return;
+  if(hosted($('model').value)&&!engine?.ready){showCloud();return}
+  if(compact($('model').value)&&creativity()>0&&!engine?.ready){$('prepare').onclick();return}
+  if(testingMic){audio.stop(false,false);testingMic=false;$('mic-test').textContent='Test microphone'}
+  runtimeMark('call:'+($('model').value||'script'));
+  book.begin();speechRepairs=0;dialogueRev=0;active=true;paused=false;micMuted=false;recognizing=false;opening=null;
+  classifier.reset?.();audio.setMicMuted(false);
+  history=[];trace=[];vars={first_name:$('first').value.trim().replace(/[^\p{L} '’-]/gu,'').slice(0,50)||'Daniel'};
+  practice={};lastEmily='';lastPlayback=null;startTime=Date.now();speakerEndedAt=0;
+  $('response-timing').textContent='Timing starts at the end of each detected turn.';$('decision').textContent='Greeting';
+  $('typed').value='';$('log').replaceChildren();interim();node=graph.start;displayPath(node,'Greeting');
+  dialing=true;$('call-clock').hidden=true;status('Connecting…','');controls();
+  const session=book.session;
+  const unlocked=audio.unlock();void openDuplex();void startPreparation();
+  void unlocked.then(async ctx=>{
+    if(!active||!dialing||session!==book.session||document.hidden)return;
+    if($('ring-tone').checked){ring=connectionTone(ctx);await ring.done}
+    finishDial(session);
+  }).catch(()=>finishDial(session));
+  $('end').focus?.({preventScroll:true});
+}
+function idleMeter(){
+  $('mic-live').textContent='MIC OFF';$('mic-live-bar').style.width='0%';$('audio-source').textContent='Audio idle';
+  $('audio-level').textContent='— dB';$('spectrum').className='spectrum';bars.forEach(x=>x.style.height='4px');
+}
+function hangup(msg='Call ended'){
+  active=false;dialing=false;ring?.cancel();ring=null;clearInterval(callClock);callClock=null;$('call-clock').hidden=true;testing=false;testingMic=false;opening=null;recognizing=false;paused=false;
+  if(sampleSegmentId)streaming.cancel(sampleSegmentId);sampleSegmentId=null;
+  clearInput('end');book.endAll();stopOutput('end');
+  audio.stopSpeaker();audio.stop(false,false);micMuted=false;audio.setMicMuted(false);
+  practice={};vars={};lastPlayback=null;idleMeter();voice.clearVoiceCache();
+  if(mobileSafe){warmGeneration++;const old=engine;if(!(old?.backend==='gguf'&&old.ready))modelAbort?.abort();if(!['paired','cloud'].includes(old?.backend)&&!(old?.backend==='gguf'&&old.ready)){engine=null;engineId=null;Promise.resolve(old?.unload?.()).catch(()=>{})}engineLoading=null;streaming.close();resetBackup();voice.releaseVoice();calibration=null;runtimeMark(null)}
+  else if(!engine?.ready&&!engineLoading)runtimeMark(null);
+  $('call-words').textContent='';$('call-voice').textContent='';status(msg,'Call again whenever you’re ready.');detail('Microphone off.');controls();$('call').focus?.({preventScroll:true});
+}
+
+$('call').onclick=begin;$('end').onclick=()=>hangup();
+if($('without-ai'))$('without-ai').onclick=()=>{if(active||preparing)return;$('model').value='script';$('model').onchange();begin()};
+$('replay').onclick=()=>{if(!active||!lastEmily||foreground||output?.close)return;stopOutput();deliver(make('replay'),lastEmily,false,true)};
+$('speak').onclick=()=>{
+  if(!active)return;
+  micMuted=!micMuted;
+  if(micMuted){
+    clearInput('userMute');book.mark(null,'muted');audio.setMicMuted(true);
+    if(opening){audio.stop(false,false);opening=null;recognizing=false}
+    detail('Muted. No microphone speech is processed.');
+  }else{
+    audio.setMicMuted(false);book.mark(null,'unmuted');detail('Microphone unmuted.');
+    if(!audio.duplex||paused)void openDuplex();
+  }
+  ready();
+};
+function suspend(){
+  if(testingMic){audio.stop(false,false);testingMic=false;$('mic-test').textContent='Test microphone';idleMeter()}
+  if(!active)return;
+  ring?.cancel();ring=null;
+  paused=true;recognizing=false;opening=null;clearInput('hidden');stopOutput('hidden');audio.stop(false,false);
+  ready('Return to the call to resume.');
+}
+async function resume(){
+  if(!active||document.hidden)return;
+  book.resume();book.mark(null,'state');if(dialing)finishDial(book.session);
+  if(!streaming.ready&&!backupState().ready&&!backupState().loading)void startPreparation(false);
+  if(micMuted)return ready();
+  if(!audio.duplex||paused||!audio.inputReady()){
+    if(audio.stream?.getAudioTracks?.()[0]?.muted)audio.stop(false,false);
+    void audio.unlock().catch(()=>{});await openDuplex()}
+}
+$('reconnect').onclick=()=>{if(!active||micMuted)return;retryAt=0;retryCount=0;speechRepairs=0;void resume()};
+document.addEventListener?.('visibilitychange',()=>document.hidden?suspend():void resume());
+window.addEventListener?.('pageshow',resume);
+window.addEventListener?.('pagehide',()=>{suspend();pairAbort?.abort();cloudAbort?.abort();if(['paired','cloud'].includes(engine?.backend)){engine.unload();engine=null;engineId=null}if(mobileSafe){warmGeneration++;modelAbort?.abort();const old=engine;engine=null;engineLoading=null;Promise.resolve(old?.unload?.()).catch(()=>{});streaming.close();resetBackup();voice.releaseVoice();calibration=null}runtimeMark(null)});
+
+$('form').onsubmit=e=>{e.preventDefault();const v=$('typed').value.trim().slice(0,1500);if(v&&!foreground&&active&&!dialing){$('typed').value='';void submit(v)}};
+$('export').onclick=()=>download({started:new Date(startTime).toISOString(),transcript:history,routeTrace:trace},'emily-private-transcript.json');
+$('diagnostics').onclick=()=>download(book.snapshot(),'emily-timing.json');
+$('forget').onclick=()=>{
+  if(active||testing)return;
+  resetDelivery();history=[];trace=[];startTime=0;lastEmily='';$('log').replaceChildren();$('typed').value='';interim();book.begin();
+  $('route').textContent='Ready';$('decision').textContent='';$('response-timing').textContent='';controls()
+};
+function voices(){
+ const sel=$('voice'),prev=sel.value,v=rankedNativeVoices(speech?.getVoices()||[]);
+ sel.replaceChildren(new Option(v.length?'Auto · best local voice':'No local device voices', ''));
+ v.forEach(x=>sel.add(new Option(nativeVoiceLabel(x),x.voiceURI)));
+ sel.value=v.some(x=>x.voiceURI===prev)?prev:'';
+}
+voices();speech?.addEventListener?.('voiceschanged',voices);
+$('rate').oninput=()=>$('ratevalue').textContent=Number($('rate').value).toFixed(2)+'×';
+try{
+  const saved=globalThis.localStorage?.getItem('emily.aiModel.v13');
+  if(mobileSafe)$('model').value=selectMobileModel(saved,mobileProfile.recovered);
+  else if(saved&&saved!=='paired'&&([...($('model').options||[])].some(o=>o.value===saved)))$('model').value=saved;
+  else if(!navigator.gpu&&$('model').value==='Qwen3-1.7B-q4f16_1-MLC')$('model').value='gguf350';
+}catch{}
+if(mobileSafe){
+  for(const opt of ($('model').options||[]))if(!allowedMobileModel(opt.value))opt.disabled=true;
+  $('fallback-download').checked=false;$('live-voice').checked=false;
+  $('pace').value='fast';$('reasoning').value='fast';
+  $('mobile-notice').hidden=false;
+  $('mobile-notice').textContent=mobileProfile.recovered?'Recovery mode: heavy models are disabled to protect this session. Start a call with the safe pathway first. You can select compact device AI again in Settings.':'Mobile mode: Liquid 350M is the smaller browser AI. Prepare it once, then start calling. The larger 1.2B option is experimental and may exceed older phones’ memory.';
+}
+$('model').onchange=()=>{
+  if(mobileSafe&&!allowedMobileModel($('model').value))$('model').value='script';
+  pairAbort?.abort();pairConnecting=false;cloudAbort?.abort();cloudConnecting=false;const cc=$('cloud-consent');if(cc)cc.checked=false;const cst=$('cloud-status');if(cst)cst.textContent='Not connected.';$('pair-code').value='';$('pair-status').textContent='Not connected.';
+  try{globalThis.localStorage?.setItem('emily.aiModel.v13',['paired','kilo-lightning'].includes($('model').value)?'gguf350':$('model').value)}catch{}
+  storageNotice();warmGeneration++;modelAbort?.abort();const old=engine;engine=null;engineId=null;engineError=false;engineLoading=null;
+  $('progress').hidden=true;Promise.resolve(old?.unload?.()).catch(()=>{});controls()
+};
+function showCloud(){
+ if(!hosted($('model').value)){$('model').value='kilo-lightning';$('model').onchange()}
+ drawerOpen(true);
+ const panel=$('cloud-settings');if(panel){const details=panel.closest?.('details');if(details)details.open=true;panel.scrollIntoView?.({behavior:'smooth',block:'center'})}
+}
+if($('try-cloud'))$('try-cloud').onclick=showCloud;
+if($('cloud-consent'))$('cloud-consent').onchange=()=>{if(!$('cloud-consent').checked&&engine?.backend==='cloud'){cloudAbort?.abort();engine.unload();engine=null;engineId=null;controls()}};
+if($('cloud-connect'))$('cloud-connect').onclick=async()=>{
+ if(active||cloudConnecting||!hosted($('model').value))return;
+ if(!$('cloud-consent').checked){$('cloud-status').textContent='Check consent to use the fictional practice service.';return}
+ if(offline()){$('cloud-status').textContent='Hosted AI requires online mode.';return}
+ cloudConnecting=true;cloudAbort?.abort();cloudAbort=new AbortController();const generation=++warmGeneration;
+ $('cloud-status').textContent='Testing a fictional AI reply…';controls();
+ try{
+  const attached=await connectCloud({approved:true,signal:cloudAbort.signal,onUnavailable:t=>{$('cloud-status').textContent=t;controls()}});
+  if(generation!==warmGeneration||!hosted($('model').value)||!$('cloud-consent').checked){attached.unload();return}
+  const old=engine;engine=attached;engineId='kilo-lightning';engineError=false;if(old!==attached)await old?.unload?.();
+  $('pace').value='regular';$('reasoning').value='regular';$('cloud-status').textContent='Verified free AI reply · '+(attached.probeMs/1000).toFixed(1)+'s test. Provider limits apply.';status('AI ready','Start the call whenever you’re ready.');
+ }catch(e){if(generation===warmGeneration){engineError=true;$('cloud-status').textContent='Could not start free hosted AI: '+String(e.message||e).slice(0,200)}}
+ finally{if(generation===warmGeneration){cloudConnecting=false;controls()}}
+};
+$('pair-connect').onclick=async()=>{
+  if(active||pairConnecting||$('model').value!=='paired')return;
+  if(offline()){$('pair-status').textContent='Change Model files to online to connect your private computer.';return;}
+  pairConnecting=true;pairAbort=new AbortController();const generation=++warmGeneration;
+  const secret=$('pair-code').value;$('pair-code').value='';
+  $('pair-status').textContent='Testing private companion…';controls();
+  try{
+    const attached=await connectPair({endpoint:$('pair-url').value,token:secret,approved:$('pair-consent').checked,signal:pairAbort.signal});
+    if(generation!==warmGeneration||$('model').value!=='paired'){attached.unload();return}
+    // Test a real generated answer, not just the host health endpoint, before claiming the model can answer.
+    $('pair-status').textContent='Connected · testing one fictional AI reply…';
+    const t=now();let probeOK=false;
+    try{const probe=await attached.chat.completions.create({messages:[{role:'system',content:'Reply with the single word READY.'},{role:'user',content:'Say READY.'}],max_tokens:12,temperature:0,timeoutMs:10000,signal:pairAbort.signal});probeOK=/^ready[.!]?$/i.test(probe.choices?.[0]?.message?.content?.trim()||'')}catch{}
+    if(generation!==warmGeneration||$('model').value!=='paired'){attached.unload();return}
+    if(!probeOK){attached.unload();engineError=true;$('pair-status').textContent='Host reached, but AI reply test failed. Retry after checking the computer. Standalone practice still works.';return}
+    const old=engine;engine=attached;engineId='paired';engineError=false;if(old!==attached)await old?.unload?.();
+    if(mobileSafe){$('pace').value='regular';$('reasoning').value='regular'}
+    $('pair-status').textContent='AI reply verified · Qwen3 4B · '+((now()-t)/1000).toFixed(1)+'s test · on your computer';status('AI ready','Start the call whenever you’re ready.');
+  }catch(e){if(generation===warmGeneration){engineError=true;$('pair-status').textContent='Connection not established. Verify private HTTPS URL, code, companion and network access.'}}
+  finally{if(generation===warmGeneration){pairConnecting=false;controls()}}
+};
+$('pair-disconnect').onclick=()=>{
+ if(active)return;pairAbort?.abort();warmGeneration++;pairConnecting=false;const old=engine;engine=null;engineId=null;old?.unload?.();$('pair-code').value='';$('pair-status').textContent='Disconnected.';controls();
+};
+$('pair-consent').onchange=()=>{if(!$('pair-consent').checked&&engine?.backend==='paired')$('pair-disconnect').onclick()};
+$('pair-url').onchange=()=>{if(engine?.backend==='paired')$('pair-disconnect').onclick()};
+$('assets').onchange=()=>{
+  storageNotice();if(offline()){resetBackup();if(engine?.backend==='cloud'){cloudAbort?.abort();engine.unload();engine=null;engineId=null;controls()}if(engine?.backend==='paired')$('pair-disconnect').onclick();if(engine?.backend==='cpu')$('model').onchange()}
+  controls();
+};
+$('pace').onchange=controls;
+try{const saved=globalThis.localStorage?.getItem('emily.creativity');if(saved!==null&&saved!==undefined)$('creativity').value=String(creativityValue(saved))}catch{}
+$('creativity').oninput=()=>{try{globalThis.localStorage?.setItem('emily.creativity',String(creativity()))}catch{};storageNotice();creativeUI()};
+$('creativity').onchange=()=>{if(!objectiveTrial&&!mobileSafe&&active&&creativity()>0&&streaming.ready&&!preparing&&$('model').value!=='script')void warmAI($('model').value,false);controls()};
+
+$('reasoning').onchange=()=>{storageNotice();controls();if(!objectiveTrial&&!mobileSafe&&active&&(policy()!=='fast'||creativity()>0)&&streaming.ready&&!preparing)void warmAI($('model').value,false)};
+$('output-mode').onchange=controls;
+$('live-voice').onchange=()=>{if(!$('live-voice').checked){voice.releaseVoice();calibration=null;controls()}};
+$('prepare').onclick=()=>{status('Preparing local models…',mobileSafe?'On mobile, wait until preparation ends before calling.':'You can call while models load.');void startPreparation(true).then(()=>{
+  if(!active)status(engine?.ready?'AI ready':$('model').value==='script'?'Practice ready':'AI not ready',engine?.ready?'Start the call whenever you’re ready.':$('model').value==='script'?'No language model selected.':(modelErrorText||'Open Settings to retry or choose another model.'))
+})};
+$('mic-test').onclick=async()=>{
+  if(active)return;
+  if(testingMic){testingMic=false;audio.stop(false,false);idleMeter();$('mic-test').textContent='Test microphone';detail('Mic test ended.');return}
+  const rev=++micRevision;
+  try{testingMic=true;$('mic-test').textContent='Stop mic test';await bounded(audio.start({test:true}),15000);
+    if(testingMic&&rev===micRevision)detail('Speak to check the blue microphone meter.')}
+  catch{if(testingMic&&rev===micRevision){audio.stop(false,false);testingMic=false;$('mic-test').textContent='Test microphone';detail('Allow microphone access, then try again.')}}
+};
+$('audio-test').onclick=async()=>{try{await bounded(audio.playTest(),3000);detail('Test tone · check the green meter.')}catch{detail('Sound failed. Check audio output.')}};
+$('sample-test').onclick=async()=>{
+  if(active||testing)return;
+  const session=book.session;
+  testing=true;controls();
+  const valid=()=>testing&&!active&&session===book.session;
+  try{
+    const ctx=await bounded(audio.unlock(),2500);
+    const buffer=await bounded(fetch('./voice-test.wav').then(r=>r.arrayBuffer()).then(x=>ctx.decodeAudioData(x)),5000);
+    status('Preparing speech sample…','This uses a fixed test recording.');
+    if(!await prepareStreaming()||!valid())throw Error();
+    const id=sampleSegmentId='sample-'+Date.now();
+    streaming.start(id);
+    const data=buffer.getChannelData(0),pcm=resample16k(data,buffer.sampleRate);
+    await audio.play(data,buffer.sampleRate,undefined,1,{isCurrent:valid});
+    for(let i=0;valid()&&i<pcm.length;i+=1600){streaming.push(pcm.slice(i,i+1600),16000,id);await new Promise(r=>setTimeout(r,100))}
+    if(!valid())return;
+    const t=now(),result=await streaming.finish(id);
+    if(valid()){interim(result);status(result?'Speech sample recognized':'No speech detected');detail('Final decode only · '+Math.round(now()-t)+' ms.')}
+  }catch{if(valid())status('Sample unavailable','Check speech preparation and try again.')}
+  finally{if(valid()){if(sampleSegmentId)streaming.cancel(sampleSegmentId);sampleSegmentId=null;testing=false;controls()}}
+};
+const pathwayHash='cd3bcab3e3718ceb8a9ce5a49e72e639541d0181a37b49c97e3aab051b89fecc';
+async function loadGraph(source){
+  const data=await bounded((async()=>{
+    if(!source.arrayBuffer)return source.json();
+    const bytes=await source.arrayBuffer();
+    const sha=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
+    if(sha!==pathwayHash)throw Error('Select the unchanged Emily export.');
+    return JSON.parse(new TextDecoder().decode(bytes));
+  })(),7000);
+  const checked=normalize(data);if(active)return;
+  graph=checked;node=null;$('graphstats').textContent=graph.nodeCount+' nodes · '+graph.edgeCount+' routes';
+  $('filename').textContent='Emily · verified original pathway';$('route').textContent='Ready';
+  status('Ready to call','Allow microphone access when prompted. Use fictional details for practice.');controls();
+  preload(scriptedText(graph.start,{first_name:'Daniel'}),graph.start.name,false);
+}
+async function restore(){
+  try{const r=await bounded(fetch('./emily.json',{cache:'no-cache'}),7000);if(!r.ok)throw Error();await loadGraph(r)}
+  catch{status('Unable to verify the pathway','Restore the original export before calling.');controls()}
+}
+$('file').onchange=async e=>{
+ try{const f=e.target.files[0];if(!f||active)return;if(f.size>2e6)throw Error();await loadGraph(f)}
+ catch{status('File did not match Emily','Only the original unmodified export is accepted.')}
+};
+function resetDelivery(){score.clear();$('overlay').value='';$('overlay-state').textContent='No delivery overlay.'}
+$('restore').onclick=()=>{resetDelivery();return restore()};
+$('drop-overlay').onclick=resetDelivery;
+$('overlay').onchange=async e=>{
+  const f=e.target.files?.[0];if(!f||active||testing||!graph)return;
+  const sourceGraph=graph;
+  try{const result=await score.loadVariant(f,graph,{first_name:$('first').value.trim()||'Daniel'},literalReply,()=>!active&&!testing&&graph===sourceGraph);
+    $('delivery-cues').checked=true;$('overlay-state').textContent=result.n+' of '+result.all+' matching spans accepted for delivery. Other lines and all routes remain unchanged.';
+  }catch{$('overlay-state').textContent='No change. Check the format and words, or use separate scene preview.'}
+  e.target.value='';
+};
+$('delivery-style').onchange=controls;
+$('delivery-cues').onchange=controls;
+function drawerOpen(open){
+  $('drawer').hidden=!open;
+  for(const id of ['settings-toggle','options-toggle'])$(id).setAttribute?.('aria-expanded',String(open));
+  if(open){$('drawer').scrollIntoView?.({behavior:'smooth',block:'nearest'});$('settings-close').focus?.({preventScroll:true})}
+  else $('settings-toggle').focus?.({preventScroll:true});
+}
+$('settings-toggle').onclick=$('options-toggle').onclick=()=>drawerOpen($('drawer').hidden);
+$('settings-close').onclick=()=>drawerOpen(false);
+$('transcript-toggle').onclick=()=>{
+  const el=$('conversation');el.hidden=!el.hidden;
+  $('transcript-toggle').setAttribute?.('aria-expanded',String(!el.hidden));
+  if(!el.hidden){el.scrollIntoView?.({behavior:'smooth',block:'nearest'});$('log').scrollTop=$('log').scrollHeight}
+};
+document.addEventListener?.('keydown',e=>{if(e.key==='Escape'&&!$('drawer').hidden)drawerOpen(false)});
+try{const saved=globalThis.localStorage?.getItem('emily.ringTone');if(saved!==null&&saved!==undefined)$('ring-tone').checked=saved!=='off'}catch{}
+$('ring-tone').onchange=()=>{try{globalThis.localStorage?.setItem('emily.ringTone',$('ring-tone').checked?'on':'off')}catch{}};
+storageNotice();controls();void restore();

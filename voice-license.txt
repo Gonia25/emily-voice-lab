@@ -1,0 +1,4 @@
+Fast measured voice: meSpeak.js by Norbert Landsteiner, eSpeak-derived GPL software.
+Source and documentation: https://www.masswerk.at/mespeak/ and https://github.com/mikolalysenko/mespeak
+Included version: mespeak 2.0.2 (unmodified npm dependency; src/fast-voice.js is a small wrapper).
+Open-source source package: https://registry.npmjs.org/mespeak/-/mespeak-2.0.2.tgz

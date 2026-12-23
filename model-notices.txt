@@ -1,0 +1,127 @@
+EMILY VOICE LAB
+Local model and speech component notices
+
+This private practice build runs language inference on the device. Preparing
+models may fetch public files, including large weights, from their publishers.
+Browsers can disclose normal request and network metadata to those hosts.
+No API key or telephony account is required for these local model paths.
+Device output is limited to installed voices marked local by the browser.
+Browser-provider recognition is disabled.
+
+LANGUAGE ENGINE
+
+The browser bundles use WebLLM 0.2.89, copyright 2023-2026 WebLLM Team.
+The WebLLM license and bundled notices are in model-licenses/WEBLLM.txt.
+Its openai_api_protocols code bears copyright 2024 OpenAI and uses Apache 2.0.
+The locked runtime includes the following components.
+
+  @mlc-ai/web-runtime 0.28.0-dev2         Apache 2.0
+  @mlc-ai/web-tokenizers 0.1.6           Apache 2.0
+  @mlc-ai/web-xgrammar 0.1.27            Apache 2.0
+  loglevel 1.9.2                         MIT
+  tslib 2.9.1                            0BSD
+
+See model-licenses/WEBLLM.txt for Apache terms and model-licenses/LOGLEVEL.txt,
+model-licenses/TSLIB.txt and model-licenses/TSLIB-COPYRIGHT.txt for notices.
+The app supplies its own worker, cache policy and response handling around the
+linked components. It does not claim publisher endorsement.
+
+Source projects
+https://github.com/mlc-ai/web-llm
+https://github.com/apache/tvm
+https://github.com/mlc-ai/tokenizers-cpp
+https://github.com/mlc-ai/xgrammar
+
+LANGUAGE MODELS
+
+The Qwen3 0.6B, 1.7B, 4B and 8B models and Qwen2.5 0.5B Instruct base
+distributions identify Apache 2.0 licensing. The optional SmolLM2 360M
+Instruct base model also identifies Apache 2.0. This release uses compatible
+MLC or ONNX conversions for local inference. Third-party weights are retrieved
+separately. The upstream model card does not replace conversion-specific
+terms. Keep those terms and attributions with any redistributed artifacts.
+
+https://huggingface.co/Qwen/Qwen3-0.6B
+https://huggingface.co/Qwen/Qwen3-1.7B
+https://huggingface.co/Qwen/Qwen3-4B
+https://huggingface.co/Qwen/Qwen3-8B
+https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct
+https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct
+https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct
+Mobile Lite CPU: Apache-2.0, pinned revision 12fd25f77366fa6b3b4b768ec3050bf629380bac.
+Q8 tensor SHA-256 ecc1a19eece6494e2963cf74f78ace35916e8d0b803168ddd41db00979f18e39.
+https://huggingface.co/mlc-ai
+https://huggingface.co/onnx-community/Qwen2.5-0.5B-Instruct
+https://huggingface.co/onnx-community/Qwen3-0.6B-ONNX
+CPU option Qwen3 0.6B: pinned revision 79346d370dfae34801d26993fda9ae2372900fd0
+Q8 tensor SHA-256 ccf8734e59fdf7475b2dc0c117005e267a3a08342c1d951e0a79f0bce57bf62a
+Qwen3 base model released under Apache-2.0.
+https://github.com/mlc-ai/binary-mlc-llm-libs
+
+Revision identifiers and expected WebLLM data sizes are in model-pins.js.
+Prepared assets saved under older unversioned paths can require a fresh
+download. The CPU runtime uses Transformers.js 3.8.1 via cdn.jsdelivr.net.
+CPU model artifacts use the exact Hugging Face revision in model-pins.js.
+Model and WASM versions are pinned separately. WebLLM verifies each selected
+chat configuration and the Qwen3 tokenizer against its recorded SHA-256.
+The manifest does not assert independent digest verification of every tensor.
+
+AUDIO AND SPEECH
+
+The WebRTC voice detector uses libfvad. Its copyright notices, redistribution
+terms, patent grant and contributors are in vad-assets/LICENSE.txt,
+vad-assets/PATENTS.txt and vad-assets/AUTHORS.txt.
+
+English Tiny Streaming recognition uses Moonshine and a Helix-based worker.
+See stream-asr-assets/MOONSHINE-LICENSE.txt and
+stream-asr-assets/HELIX-LICENSE.txt for the applicable terms. Public model
+files may be fetched from download.moonshine.ai.
+
+For neural speech generation and related inference libraries, see
+neural-assets/KOKORO-LICENSE.txt, neural-assets/TRANSFORMERS-LICENSE.txt,
+neural-assets/ONNXRUNTIME-LICENSE.txt and
+neural-assets/ONNXRUNTIME-THIRD-PARTY-NOTICES.txt.
+
+https://github.com/huggingface/transformers.js
+https://github.com/microsoft/onnxruntime
+https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX
+https://huggingface.co/Xenova/whisper-tiny.en
+
+Where the optional meSpeak diagnostic build is included, see voice-license.txt
+for the exact package source. The upstream meSpeak package identifies GNU GPL
+without a version in its package metadata. Reference copies of versions 2 and
+3 appear in model-licenses/GPL-2.txt and model-licenses/GPL-3.txt. Preserve
+applicable source and build instructions when redistributing covered code.
+This notice is an inventory and does not resolve terms for other distributions.
+
+
+EMILY RECORDINGS AND LOCAL SYNTHESIS
+
+The local Kokoro-82M v1.0 ONNX q8 snapshot is pinned at
+1939ad2a8e416c0acfeecc08a694d14ef25f2231. Its project and model card
+identify Apache 2.0. See neural-assets/KOKORO-LICENSE.txt. The optional
+worker validates the ONNX resource and three model metadata files.
+The fictional Emily voice uses the existing emily.bin table mixed from
+af_heart, af_bella and af_sarah in the proportions 60, 26 and 14 percent.
+The bundled speech runtime maps its af_heart lookup to this local mix.
+Release 7 adds 45 synthetic WAVs rendered offline. takes.js records exact
+wording, style ID, speed, lengths, trim bounds and full WAV digests.
+The optional live renderer uses this same voice. No user audio was used
+to produce these recordings.
+
+https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/tree/1939ad2a8e416c0acfeecc08a694d14ef25f2231
+https://github.com/hexgrad/kokoro
+https://github.com/espeak-ng/espeak-ng
+https://www.npmjs.com/package/phonemizer
+
+The existing JavaScript speech runtime embeds phonemization and eSpeak NG
+material. eSpeak NG's core is distributed under GPL version 3 or later.
+See model-licenses/GPL-3.txt. The exact upstream phonemizer build used in
+this inherited bundle has not been independently reconstructed. Verify its
+version, applicable notices and corresponding source before any change in
+distribution. No new redistribution rights are implied by these notes.
+
+Compact WASM path: wllama and its Safari compatibility build v4.1.0, MIT license (gguf-assets/LICENSE). https://github.com/ngxson/wllama
+Liquid AI LFM2.5-350M and LFM2.5-1.2B-Instruct official QAD Q4_0 weights are fetched directly from publicly published immutable model revisions; no user speech or transcript goes to the weight publisher. Models are licensed by Liquid AI; see https://huggingface.co/LiquidAI/LFM2.5-350M-GGUF and https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF. Intended for personal local practice. SHA256 350M: 3d10b6ab8fc91a919534b9558e266255aca0bbc7f6d015963599aa9e74e05b1d; 1.2B: bb741ebb106d543e9de114b843a3d3d73d51c74b5801e69da2abde821a0cb3e1 (publisher artifact metadata).
+
+Optional cloud trial: Kilo Gateway NVIDIA Nemotron Lightning free model. Disabled until consent and a successful probe; no API key, paid route, or automatic alternate service. Provider may log or use fictional text as described in https://kilo.ai/docs/gateway/models-and-providers and https://kilo.ai/privacy. No authored JSON, original assistant script, or whole transcript sent. No real personal or confidential details should be used in that mode. Rate limits apply; local modes do not have a vendor turn quota.

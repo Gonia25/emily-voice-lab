@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; connect-src 'self'; form-action 'none'; script-src 'self'; style-src 'unsafe-inline'; worker-src 'self'">
+<title>Delivery preview · Emily Voice Lab</title>
+<style>
+*{box-sizing:border-box}body{background:#0b1121;color:#edfbfb;font:1rem/1.48 system-ui;margin:0}main{max-width:44rem;margin:auto;padding:1.4rem}a,output{color:#8edde1}h1{font:500 2.1rem/1.15 system-ui}label{display:block;margin:1rem 0 .4rem}button,input,select,textarea{font:inherit;max-width:100%;border:1px solid #528095;padding:.72rem;color:inherit;background:#19263a;border-radius:.6rem}button{cursor:pointer;margin:.4rem .3rem .4rem 0}button:disabled{opacity:.5}input,textarea,select{width:100%}input[type=checkbox]{width:auto}#play{background:#8edde1;color:#132233;font-weight:600}p,span{color:#c6d8e4}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.92rem}output{display:block;min-height:2rem;padding:.45rem 0}textarea{min-height:6.5rem}:focus-visible{outline:3px solid #ffdf8d;outline-offset:3px}hr{margin:1.4rem 0;border-color:#385067}
+</style></head><body>
+<main><a href="./">Back to the call</a>
+<h1>Emily syntax lab</h1><p>Try fictional lines and step through a local scene. This preview has no microphone or model download. Imported instructions and actions never run.</p>
+<label for="file">Open a local JSON scene</label><input type="file" id="file" accept=".json,application/json">
+<output id="graph" role="status">No scene loaded. Try the example below.</output>
+<label for="node">Scene line</label><select id="node" disabled></select>
+<label for="edge">Manual exit</label><select id="edge" disabled></select><button id="step" disabled>Take exit</button><button id="reset">Clear scene</button>
+<hr>
+<details><summary>Syntax library · 351 examples</summary><label for="syntax-search">Search punctuation, pauses, tone, emphasis, loudness…</label><input id="syntax-search" placeholder="Search syntax" autocomplete="off"><output id="syntax-count" role="status">Loading library…</output><div id="syntax-list" style="max-height:24rem;overflow:auto"></div><p>Examples may be unsupported, partial or require review; the score explains which. Select an example to try it.</p></details><label for="line">Speech only</label>
+<textarea id="line" maxlength="1024">&lt;warm&gt; Nice~~ — what did you end up going with???</textarea>
+<p>Check the words below. Replace directions with the actual words you want to hear. Keep personal details out of this preview.</p>
+<label for="preset">Delivery</label><select id="preset"></select>
+<label><input id="spaces" type="checkbox"> Interpret repeated spaces as short pauses</label>
+<label><input id="approve" type="checkbox"> I reviewed this fictional line for playback</label>
+<output id="clean"></output>
+<button id="play" disabled>Play preview</button><button id="stop">Stop</button><output id="state" role="status"></output>
+<details><summary>Score and limits</summary><pre id="score"></pre></details>
+<p>Matching recordings use local processing where timing is available. Other lines require an installed local voice. Device voices receive broad delivery hints. Unsupported cues may be skipped.</p>
+</main><script type="module" src="./lib/rehearse.mjs"></script></body></html>
