@@ -1,6 +1,6 @@
 import {conditionNeural} from './acoustic/safety.mjs';
 import * as score from './lib/live.mjs';
-import {goalTurn} from './goal-turn.js?v=16';
+import {goalTurn} from './goal-turn.js?v=17';
 import {connectPair} from './pair-engine.js';
 import {connectCloud} from './cloud-engine.js';
 const objectiveTrial=true;
@@ -44,13 +44,9 @@ const policy=()=>$('reasoning').value||'regular';
 const creativity=()=>creativityValue($('creativity').value);
 function creativeUI(){
   const v=creativity();$('creativity-value').textContent=v+'%';
-  if(objectiveTrial){
-    const label=!v?'Exact pathway':v<40?'Script first · generative lean':v<75?'Respond and return':'Explore the concern';
-    $('creativity').setAttribute?.('aria-valuetext',v+'% · '+label);
-    $('creativity-status').textContent=label+' · '+(!v?'AI off':engine?.ready?'Model ready':engineLoading||preparing?'Loading · recorded lines until it finishes':'Recorded lines until you prepare this model in Settings.')+'.';
-    return
-  }
-  $('creativity-status').textContent=!v?'Exact pathway wording · no AI composition.':$('model').value==='script'?(mobileSafe?'Stable recorded mode · optional Mobile Lite AI in Practice settings.':'Select a local AI engine in Practice settings to use this dial.'):engine?.ready?'Local AI ready · '+(v<35?'subtle rephrasing':v<75?'flexible conversational wording':'maximum natural variation')+'. Protected lines stay fixed.':engineLoading?'Local AI preparing · scripted replies until ready.':mobileSafe?'Mobile safe call: recorded wording until you prepare the optional 137 MB Lite AI.':'Prepare the selected free local AI model. Scripted replies until ready.';
+  const label=!v?'Exact script':v<35?'Mostly the script':v<70?'Uses their words':'Rewrites around the script';
+  $('creativity').setAttribute?.('aria-valuetext',v+'% · '+label);
+  $('creativity-status').textContent=label+'. Runs in the page. No model to download.';
 }
 function replyBudget(j){return j.fast?(j.creativity>0&&engine?.ready?5200:3800):(j.creativity>0&&engine?.ready?(j.creativity>=60?15200:10400):7500)}
 
@@ -100,7 +96,7 @@ function controls(){
   for(const id of ['mic-test','audio-test','sample-test'])$(id).disabled=active||busy;
   $('engine-state').textContent=$('model').value==='script'?'Adaptive pathway · no language model':engine?.ready?(engine.backend==='cloud'?'Free hosted AI · ':'Local AI · ')+(engine.modelId||engine.backend):engineLoading?'Preparing local AI · pathway ready':engine?.busy?'Local AI working':engineError||engine?.retired?'AI unavailable · pathway ready':engine?.recovering?'Restoring AI · pathway ready':'Pathway ready · AI on standby';
   creativeUI();
-  $('call-engine').textContent=creativity()===0?'Exact pathway':engine?.ready?'AI ready · '+({'cpu3':'Qwen3 0.6B CPU','cpu':'Qwen2.5 0.5B CPU','mobile':'SmolLM2 135M','gguf350':'Liquid 350M','gguf1200':'Liquid 1.2B','kilo-lightning':'Nemotron Lightning (free hosted)'}[engine.modelId]||engine.modelId||engine.backend):engineLoading||preparing&&compact($('model').value)?'Preparing AI · recorded lines until it is ready':compact($('model').value)?engineError?'AI could not start · recorded lines still work':'Recorded lines · prepare AI in Settings to reword':hosted($('model').value)?'Free hosted AI · connect first':'Adaptive pathway · recorded lines';
+  $('call-engine').textContent=creativity()===0?'Exact script':'In the page · '+creativity()+'%';
   const b=backupState();
   $('asr-state').textContent=streaming.ready?'REALTIME SPEECH READY':b.ready?'WHISPER READY · LOCAL BACKUP':streamPrepare?'Preparing speech '+progressLabel:b.loading?'Preparing local backup':streamError?'Speech unavailable · retry or type':'Speech on standby';
   $('voice-state').textContent=$('output-mode').value==='neural'?(calibration&&voice.isNeuralVoiceReady()&&!fastMode()&&calibration.ms<=1250?'Emily · clips + measured synthesis':'Emily · recorded lines'):$('output-mode').value==='native'?'Local device speech':'Diagnostic voice';
@@ -277,8 +273,9 @@ function livePartial(text,meta){
     if(line){j.speculated=true;speculation?.abort();speculation=new AbortController();preload(line,selected.node.name,j.alternate,speculation.signal)}
   }
   if(j.overlap&&j.speaker===output&&output&&!j.barge){
-    if(window.EmilyStudio?.blockInterrupt?.(node)) return;
-    if(overlap(j,text,true)==='yield'&&!output.close){
+    if(window.EmilyStudio?.blockInterrupt?.(node, text)) return;
+    const forced=window.EmilyStudio?.forceInterrupt?.(text)===true
+    if((forced||overlap(j,text,true)==='yield')&&!output.close){
       j.barge=true;output.barged=true;stopOutput();status('Listening…','Go ahead. I heard you interrupt.');
     }else if(j.stable&&j.voicedMs>350&&!j.echoLikely&&$('duck').checked)audio.duck?.(true);
   }
@@ -761,20 +758,16 @@ function voices(){
 voices();speech?.addEventListener?.('voiceschanged',voices);
 $('rate').oninput=()=>$('ratevalue').textContent=Number($('rate').value).toFixed(2)+'×';
 try{
-  const saved=globalThis.localStorage?.getItem('emily.aiModel.v13');
-  if(mobileSafe)$('model').value=selectMobileModel(saved,mobileProfile.recovered);
-  else if(saved&&saved!=='paired'&&([...($('model').options||[])].some(o=>o.value===saved)))$('model').value=saved;
-  else if(!navigator.gpu&&$('model').value==='Qwen3-1.7B-q4f16_1-MLC')$('model').value='gguf350';
+  $('model').value='script';
+  globalThis.localStorage?.setItem('emily.aiModel.v13','script');
 }catch{}
 if(mobileSafe){
-  for(const opt of ($('model').options||[]))if(!allowedMobileModel(opt.value))opt.disabled=true;
   $('fallback-download').checked=false;$('live-voice').checked=false;
   $('pace').value='fast';$('reasoning').value='fast';
-  $('mobile-notice').hidden=false;
-  $('mobile-notice').textContent=mobileProfile.recovered?'Recovery mode: heavy models are disabled to protect this session. Start a call with the safe pathway first. You can select compact device AI again in Settings.':'Mobile mode: Liquid 350M is the smaller browser AI. Prepare it once, then start calling. The larger 1.2B option is experimental and may exceed older phones’ memory.';
+  $('mobile-notice').hidden=true;$('mobile-notice').textContent='';
 }
 $('model').onchange=()=>{
-  if(mobileSafe&&!allowedMobileModel($('model').value))$('model').value='script';
+  if($('model').value!=='script')$('model').value='script';
   pairAbort?.abort();pairConnecting=false;cloudAbort?.abort();cloudConnecting=false;const cc=$('cloud-consent');if(cc)cc.checked=false;const cst=$('cloud-status');if(cst)cst.textContent='Not connected.';$('pair-code').value='';$('pair-status').textContent='Not connected.';
   try{globalThis.localStorage?.setItem('emily.aiModel.v13',['paired','kilo-lightning'].includes($('model').value)?'gguf350':$('model').value)}catch{}
   storageNotice();warmGeneration++;modelAbort?.abort();const old=engine;engine=null;engineId=null;engineError=false;engineLoading=null;

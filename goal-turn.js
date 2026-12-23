@@ -4,6 +4,8 @@ import {fallbackTurn,resolveTurn} from './fast-turn.js'
 import {creativityValue} from './creative-turn.js'
 import {admission} from './turn-admission.js'
 import {contractQuestion,knowledgeAnswer,reviewAdvance} from './studio/policy.js'
+import {speakEmbedded} from './studio/embed.js'
+import {load as loadStudio} from './studio/store.js'
 export const goals={
 1:'Find out which vehicle they chose.',2:'Explore their ownership experience.',3:'Reflect what worked or went wrong.',4:'Explore a single improvement.',
 6:'Reflect that they are still looking.',7:'Explore the vehicle requirement or obstacle to their purchase. Focus on how they would use the vehicle.',8:'Find the practical vehicle requirement their search has not met. Ask about a specific aspect of their concern.',9:'Explore a next step if they found the right fit.',
@@ -217,46 +219,19 @@ export async function goalTurn(i){
    'Sorry, could you say that another way?'
   turn=hold(i,prefix+(rec||prefix==='Sorry, could you say that another way?'?'': ' '+(contextualQuestions[mem.topics[0]]?.[0]||contextQuestion(source,mem.topics[0])||'What would be most useful to you right now?')),reason);
   turn.practice.dialogue=mem
-  if(rec||pct<40||!goals[source]||prefix==='Sorry, could you say that another way?')return result(turn,'protected',reason)
+  if(rec||pct<40||!goals[source]||prefix==='Sorry, could you say that another way?')return result(voiced(turn,i,pct,true),pct<16?'script':'embedded',reason)
  }else{
-  // Ambiguous menu decisions never become free-form route codes. On ambiguity
-  // this prototype asks for evidence before any transition.
   turn=fallbackTurn(i)
   if(plan.codes?.length&&turn.selected.key==='0')reason='clarify'
  }
- // Under the script-first lean, a completed answer keeps the recorded line.
- // Generative wording is for a missing answer or a real side question.
- if(!reason && pct<55) return result(turn,'protected','script-first')
- const target=turn.selected.node.index
- if(!goals[target]||turn.stop||turn.practice?.offer?.response===turn.response||turn.selected.line&&!reason)
-  return result(turn,'protected','fixed')
- if(!reason)turn.practice={...turn.practice,dialogue:mem}
- const kind=reason?'ask':mirrors.has(target)?'reflect':'ask'
- const packet={input:i,goal:goals[target],kind,mem,pct,turn,reason}
- if(reason)packet.goal=(pct>=75?'Follow the concern once. Ask about the practical need behind it.':'Ask a short question to return to this goal. ')+goals[source]
- if(reason==='clarify')packet.goal='Ask for missing evidence. '+goals[source]
- if(typeof i.complete!=='function')return adaptiveFallback(turn,packet,'not-ready')
- if(i.signal?.aborted)throw new DOMException('Cancelled','AbortError')
- const budget=Math.max(1,Math.min(11000,i.budgetMs??6000))
- let timer,off
- try{
-  const raw=await Promise.race([i.complete(promptFor(packet),['cpu','gguf'].includes(i.backend)?Math.round(23+.08*pct):Math.round(26+.23*pct),.12+.0055*pct,{top_p:.88,creative:true}),
-   new Promise((_,reject)=>{
-    off=()=>reject(new DOMException('Cancelled','AbortError'))
-    i.signal?.addEventListener('abort',off,{once:true})
-    timer=setTimeout(()=>reject(new Error('Deadline')),budget)
-   })])
-  if(i.signal?.aborted)throw new DOMException('Cancelled','AbortError')
-  const candidate=typeof raw==='string'&&['gguf','cloud'].includes(i.backend)?spokenCandidate(raw,kind):raw;
-  const anchor=pct<80&&kind==='ask'&&!reason?contextQuestion(turn.selected.node.index,mem.topics[0],i.lastEmily):'';
-  const line=anchor&&i.backend==='gguf'&&normalized(candidate)===normalized(anchor)?null:scrutinize(candidate,packet)
-  turn.modelCalls++
-  if(!line)return adaptiveFallback(turn,packet,'guard')
-  return result({...turn,response:prefix?prefix+' '+line:line},prefix?'assisted':'generated',reason||kind)
- }catch(e){
-  if(i.signal?.aborted)throw e
-  return adaptiveFallback({...turn,modelCalls:turn.modelCalls+1},packet,/timeout|deadline|timed out/i.test(e.message)?'deadline':e.name==='ModelAnswerError'?'guard':'runtime')
- }finally{clearTimeout(timer);if(off)i.signal?.removeEventListener('abort',off)}
+ const staying=!!reason||turn.selected?.key==='0'||turn.selected?.node?.index===source
+ return result(voiced(turn,i,pct,staying),pct<16?'script':'embedded',reason||'in-page')
+}
+function voiced(turn,i,pct,hold){
+ let tone='plain'
+ try{tone=loadStudio().agent.tone||'plain'}catch{}
+ const response=speakEmbedded({script:turn.response, utterance:i.utterance, pct, hold:!!hold, tone})
+ return {...turn, response:response||turn.response}
 }
 function lockTurn(i,reason){return result(fallbackTurn(i),'protected',reason)}
 

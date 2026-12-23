@@ -18,6 +18,8 @@ export function defaultStudio(){
       objective:"Speak the authored line first. Use generative wording only to get a missing answer, or to answer from knowledge you added. Move down the pathway the moment the exit contract is satisfied, and not before.",
       wording:"script-first",
       creativity:36,
+      tone:"plain",
+      interruptibility:2,
       holdUntilAnswer:true,
       advance:"push",
       blockDisclosure:true
