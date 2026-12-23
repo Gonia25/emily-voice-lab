@@ -25,7 +25,7 @@ function natural(t){
 // whole sentences up to about 300 characters so the voice reads natural thoughts.
 export const PACE=1.45;
 // Kokoro speeds up faster than Piper for the same speed value (measured).
-export const PACE_KOKORO=1.25;
+export const PACE_KOKORO=1.33;
 export function deliveryPlan(text,{preset='original',cues=[],maxChars=300,firstMaxChars=170,pace=PACE}={}){
  const raw=String(text||'');if(!raw.trim())return [];
  const cuts=natural(raw);for(const q of cues){
