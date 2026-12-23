@@ -144,6 +144,13 @@ export class DuplexGate{
     if(spaced)this.onsetAt=this.votes.find(v=>v.accept)?.at??this.onsetAt;
     this.onset=Math.max(this.onset,intermittentMs);
     this.capturing=true;this.frames=this.pre;this.lengthMs=this.preMs;this.pre=[];this.preMs=0;
+    // Keep the consonant lead-in but avoid streaming a full second of
+    // digital/room silence to the recognizer before each utterance.
+    const firstEnergy=this.frames.findIndex(frame=>rms(frame)>Math.max(.003,this.floor*1.35));
+    if(firstEnergy>0){
+     const pad=Math.ceil(260/ms),trim=Math.max(0,firstEnergy-pad);
+     for(const frame of this.frames.splice(0,trim))this.lengthMs-=frame.length/this.rate*1000;
+    }
     this.voicedMs=this.onset;this.cleanMs=interference?0:this.onset;
     this.overlap=playing;this.id=++nextSegment;
     this.averageSpeech=classified?score:0;this.speechCount=1;

@@ -3,12 +3,12 @@ import * as score from './lib/live.mjs';
 import {goalTurn} from './goal-turn.js?v=20';
 import {connectPair} from './pair-engine.js';
 import {connectCloud} from './cloud-engine.js';
-import {emilyReply} from './studio/talk.js?v=21';
+import {emilyReply,warmFreeAI} from './studio/talk.js?v=22';
 const objectiveTrial=true;
 import {normalize,scriptedText} from './engine.js';
 import {isStop,normalized} from './pathway-policy.js';
 import {modelPins} from './model-pins.js';
-import {AudioLab,resample16k} from './audio.js?v=21';
+import {AudioLab,resample16k} from './audio.js?v=22';
 import {connectionTone} from './ring-tone.js';
 import {backupState,resetBackup,transcribe,prepareTranscription} from './local-voice.js';
 import {rankedNativeVoices,nativeVoiceLabel,configureNativeUtterance} from './native-voice.js';
@@ -16,9 +16,9 @@ import {loadWithRecovery} from './model-recovery.js';
 import {resolveTurn,fastRoute,literalReply,fallbackTurn,markDelivered,redactPractice} from './fast-turn.js';
 import {lowMemoryProfile,allowedMobileModel,selectMobileModel,crashKey} from './mobile-profile.js';
 import {creativityValue,composeTurn} from './creative-turn.js';
-import {assessOverlap,endpointMs,turnContextPrompt,stablePrefix} from './turn-flow.js?v=21';
+import {assessOverlap,endpointMs,turnContextPrompt,stablePrefix} from './turn-flow.js?v=22';
 import {SpeechGate} from './speech-vad.js';
-import {IncrementalASR} from './stream-asr.js?v=21';
+import {IncrementalASR} from './stream-asr.js?v=22';
 import {TurnBook,bounded} from './turn-book.js';
 import * as voice from './neural-emily.js';
 const $=id=>document.getElementById(id),now=()=>performance.now();
@@ -156,7 +156,7 @@ function drawMeter(kind,bands,level){
   const source=audio.playing?'speaker':output?.via==='device'?'native':audio.micAnalyser?'mic':'idle';
   if(clock-meterAt<gap||kind!==(source==='speaker'?'speaker':'mic'))return;
   meterAt=clock;$('spectrum').className='spectrum '+source;
-  $('audio-source').textContent=source==='speaker'?'Emily · audio output':source==='native'?'Device voice':source==='mic'?'Your microphone':'Audio idle';
+  $('audio-source').textContent=source==='speaker'?(output?.via==='human'||output?.via==='cache'?'Emily · neural audio':output?.via==='diagnostic'?'Emily · backup audio':'Emily · audio output'):source==='native'?'Device voice':source==='mic'?'Your microphone':'Audio idle';
   $('audio-level').textContent=source==='native'?'Activity only':source==='idle'?'— dB':db+' dBFS';
   for(let i=0;i<bars.length;i++)bars[i].style.height=(source==='native'?12:Math.max(4,Math.min(72,4+bands[i]*68)))+'px';
 }
@@ -234,19 +234,41 @@ function drain(){
   void handleRecording(j);
 }
 
+function removeUnspokenBubble(message){
+  if(!message)return;
+  const i=history.indexOf(message.entry);if(i>=0)history.splice(i,1);
+  message.label?.parentElement?.remove();
+}
+function joinThought(...pieces){return pieces.filter(Boolean).join(' ').replace(/\s+/g,' ').trim()}
 function startSegment(info){
   if(!active||paused||micMuted||dialing)return;
   const j=make('onset');
   Object.assign(j,{segId:info.id,dialogueRev,overlap:!!info.overlap,speaker:output,speakerText:lastEmily,partial:'',stable:false,voicedMs:0,
     startedAt:now(),onsetAt:info.onsetAt||now(),elapsedMs:0,barge:false,recognition:true});
   book.phase(j,'state',91000,'expired');
+  // A new real speech onset just after an endpoint but before Emily is
+  // audible often means the caller was pausing mid-thought. Join it rather
+  // than speaking over the continuation and discarding it as stale.
+  const prior=foreground||(output&&!output.signalAt?output:null);
+  if(freeTalk&&prior&&alive(prior)&&prior.endpoint&&!prior.signalAt&&!prior.close&&
+      now()-prior.endpoint<1600&&!info.overlap){
+    j.overlap=false;j.speaker=null;
+    if(prior.utterance){
+      j.prefix=prior.utterance;
+      if(output===prior){removeUnspokenBubble(prior.message);prior.message=null;lastEmily=history.filter(x=>x.role==='assistant').at(-1)?.content||''}
+      removeUnspokenBubble(prior.userMessage);prior.userMessage=null;
+      book.finish(prior,'replaced');
+    }else{
+      prior.nextContinuation=j;
+    }
+  }
   activeSegment=j;segments.set(info.id,j);
   try{streaming.start(info.id);streaming.push(info.samples,16000,info.id)}catch{j.recognition=false}
   if(!output)interim('…');
 }
 function maybeFreeSpeculate(j,quietMs,force=false){
   if(!freeTalk||j.final||j.line||(foreground&&foreground!==j)||j.freeSpec||j.freeSpecTried||j.overlap&&!j.barge||j.echoLikely||!j.independentSpeech||j.voicedMs<250)return;
-  const partial=String(j.partial||'').trim();
+  const partial=joinThought(j.prefix,String(j.partial||'').trim());
   const words=normalized(partial).split(/\s+/).filter(Boolean);
   if(words.length<3||(!j.stable&&!/[?!.]$/.test(partial)))return;
   // Do not guess on a half-finished thought. Begin only when actual
@@ -264,10 +286,27 @@ function audioSegment(info){
     j.freeSpecResume=(j.freeSpecResume||0)+20;
     if(j.freeSpecResume>=160){j.freeSpec.controller.abort();j.freeSpec=null}
   }else if(!info.voiced)j.freeSpecResume=0;
-  if(j.recognition)try{streaming.push(info.samples,16000,info.id)}catch{j.recognition=false}
+  if(j.recognition)try{
+    // Keep the logical pause if speech resumes, but don't make ASR decode
+    // hundreds of milliseconds of trailing silence after a real endpoint.
+    if(freeTalk&&!info.voiced&&info.quietMs>300){(j.silenceTail??=[]).push(info.samples)}
+    else{
+      if(j.silenceTail?.length){for(const tail of j.silenceTail)streaming.push(tail,16000,info.id);j.silenceTail=[]}
+      streaming.push(info.samples,16000,info.id);
+    }
+  }catch{j.recognition=false}
   maybeFreeSpeculate(j,info.quietMs);
 }
-function cancelSegment(id){const j=segments.get(id);if(j)book.finish(j,'noise');audio.duck?.(false)}
+function cancelSegment(id){
+  const j=segments.get(id);if(j){
+    const prefix=j.prefix;book.finish(j,'noise');
+    if(freeTalk&&prefix&&active&&!foreground&&!output){
+      const rescue=make('queued');rescue.endpoint=now();rescue.replyBy=rescue.endpoint+replyBudget(rescue);
+      void submit(prefix,rescue);
+    }
+  }
+  audio.duck?.(false);
+}
 function preload(text,name,alternate,signal){
   if(!text||$('output-mode').value!=='neural'||navigator.connection?.saveData===true)return;
   void voice.cachedNeuralSpeech(text,{node:name,alternate,signal,deadline:now()+900}).catch(()=>{});
@@ -310,7 +349,7 @@ function endSegment(record){
   if(!j||!active||micMuted||paused)return;
   if(activeSegment===j)activeSegment=null;
   Object.assign(j,{record,endpoint:now(),voicedMs:record.voicedMs,elapsedMs:record.elapsedMs,echoLikely:!!record.echoLikely,independentSpeech:!!record.independentSpeech});
-  j.quiet=record.quietMs;j.progress=streaming.stats(j.segId);
+  j.quiet=record.quietMs;j.silenceTail=[];j.progress=streaming.stats(j.segId);
   if(!record.heard||!record.samples?.length)return book.finish(j,'noise');
   if(output?.close)return book.finish(j,'end');
   j.replyBy=j.endpoint+replyBudget(j);
@@ -321,7 +360,16 @@ function endSegment(record){
     if(bytes>2400000){detail('Please repeat the last point in a shorter phrase.');return book.finish(j,'overflow')}
     audioQueue.push(j);book.mark(j,'queued');
   }
-  j.result=j.recognition?streaming.finish(j.segId,{timeoutMs:freeTalk?2350:1350}).then(text=>({text}),error=>({error})):Promise.resolve({error:true});
+  const cold=freeTalk&&!streaming.ready&&!!streamPrepare;
+  const overloaded=freeTalk&&streaming.ready&&record.independentSpeech&&!record.echoLikely&&
+    ((j.progress?.backlogMs||0)>1000||(j.progress?.decodeLagMs||0)>1100);
+  if(overloaded){
+    j.wholeFirst=true;streaming.cancel(j.segId);book.phase(j,'endpoint',6500,'noFinal','primary');book.mark(j,'fallback','primary');
+    j.result=streaming.transcribeWhole(record.samples,{timeoutMs:4500}).then(text=>({text}),error=>({error}));
+  }else if(cold&&j.recognition){
+    j.coldSpeech=true;book.phase(j,'endpoint',13000,'noFinal','primary');
+    j.result=streaming.finish(j.segId,{timeoutMs:11000}).then(text=>({text}),error=>({error}));
+  }else j.result=j.recognition?streaming.finish(j.segId,{timeoutMs:freeTalk?2350:1350}).then(text=>({text}),error=>({error})):Promise.resolve({error:true});
   maybeFreeSpeculate(j,record.quietMs,true);
   if(!foreground)void handleRecording(j);
   else void j.result.then(result=>{
@@ -343,9 +391,9 @@ async function handleRecording(j){
   foreground=j;phase();controls();
   if(!output)status('Recognizing your words…','Finishing this turn.');
   try{
-    const finalBudget=(freeTalk?2370:1370);
+    const finalBudget=j.coldSpeech?11200:j.wholeFirst?4700:(freeTalk?2370:1370);
     const stableText=String(j.partial||'').trim();
-    const trustworthyPartial=freeTalk&&!j.overlap&&j.stable&&j.independentSpeech&&!j.echoLikely&&
+    const trustworthyPartial=freeTalk&&!j.wholeFirst&&!j.coldSpeech&&!j.overlap&&j.stable&&j.independentSpeech&&!j.echoLikely&&
       stableText.split(/\s+/).length>=3&&/[.!?]$/.test(stableText)&&j.progress?.backlogMs<180&&j.progress?.decodeLagMs<250;
     let r=await bounded(j.result,Math.max(1,(trustworthyPartial?400:finalBudget)-(now()-j.endpoint)),j.abort.signal).catch(()=>({error:true}));
     if(trustworthyPartial&&!r.text&&alive(j)){
@@ -369,13 +417,16 @@ async function handleRecording(j){
         // discard it solely because a slow final callback missed its window.
         text=recognized;via='primary';book.mark(j,'fallback','primary');
       }
-      if(!text&&freeTalk&&j.independentSpeech&&!j.echoLikely&&!j.record?.weak&&streaming.ready&&j.record?.samples?.length){
+      if(!text&&freeTalk&&!j.wholeFirst&&j.independentSpeech&&!j.echoLikely&&!j.record?.weak&&streaming.ready&&j.record?.samples?.length){
         book.mark(j,'fallback','primary');book.phase(j,'fallback',4200,'noFinal','primary');
         try{text=String(await streaming.transcribeWhole(j.record.samples,{timeoutMs:3500})||'').trim()}catch{}
       }
       if(!text&&!backupState().ready){
         if(r.error&&!streaming.ready&&!streamPrepare)repairPrimary();
         if(r.error&&j.voicedMs>300){
+          if(freeTalk&&j.nextContinuation&&alive(j.nextContinuation)){
+            j.nextContinuation.prefix=joinThought(j.prefix,j.partial);book.finish(j,'replaced');return;
+          }
           if(freeTalk&&j.independentSpeech&&!j.echoLikely&&!j.overlap){deliver(j,'Sorry, I didn’t catch those words. Could you say that once more?');return}
           return book.finish(j,'noFinal');
         }
@@ -385,6 +436,12 @@ async function handleRecording(j){
       try{text=String(await transcribe(j.record.samples,undefined,Math.max(1,Math.min(1650,j.endpoint+(freeTalk?4500:3030)-now())))||'').trim()}finally{j.backup=false;if(!backupState().ready&&!streaming.ready){retryAt=0;recoverSpeech()}}}
     }
     if(!alive(j))return;
+    if(freeTalk&&j.nextContinuation&&alive(j.nextContinuation)){
+      j.nextContinuation.prefix=joinThought(j.prefix,text||(!j.echoLikely?j.partial:''));
+      book.finish(j,'replaced');return;
+    }
+    if(!text&&freeTalk&&j.prefix)text='';
+    if(!text&&freeTalk&&j.prefix){await submit(j.prefix,j);return}
     if(!text){
       if(freeTalk&&!j.echoLikely&&j.independentSpeech&&j.voicedMs>=550&&!j.overlap){deliver(j,'Sorry, I didn’t catch those words. Could you say that once more?');return}
       return book.finish(j,'silent');
@@ -413,7 +470,7 @@ async function handleRecording(j){
         return book.finish(j,decision==='ambiguous'?'ambiguous':j.echoLikely?'echo':'feedback');
       }
     }
-    await submit(text,j);
+    await submit(freeTalk?joinThought(j.prefix,text):text,j);
   }catch{if(alive(j))book.finish(j,'error')}
 }
 
@@ -649,7 +706,7 @@ async function speakFree(j){
   status('Preparing Emily’s voice…','Your microphone stays available.');
   try{
     await audio.unlock();
-    const {speakHuman,sentencesOf}=await import('./studio/human-voice.js?v=21');
+    const {speakHuman,sentencesOf}=await import('./studio/human-voice.js?v=22');
     const parts=sentencesOf(j.line);
     if(!parts.length)throw Error('Empty voice reply');
     const synth=part=>speakHuman(part,$('human-voice')?.value||'af_heart',{signal,timeoutMs:2800,allowWarm:false}).then(clip=>({clip}),error=>({error}));
@@ -760,7 +817,7 @@ async function submit(utterance,j){
   if(output&&j.overlap&&output===j.speaker)output.barged=true;
   stopOutput();foreground=j;phase();
   book.phase(j,'route',freeTalk?22000:Math.max(1,j.replyBy-now()-400),'noRoute');
-  bubble('user',utterance);status('Emily thinking…','Choosing a response within the pathway.');controls();
+  j.utterance=utterance;j.userMessage=bubble('user',utterance);status('Emily thinking…','Choosing a response within the pathway.');controls();
   if(freeTalk){
     status('Emily thinking…','Answering you. No script.');
     try{
@@ -854,7 +911,8 @@ function begin(){
   const unlocked=audio.unlock();void openDuplex();void startPreparation();
   // The large model may download/compile while the page is idle, but
   // never let a cold neural warm-up starve active speech recognition.
-  if(free)void import('./studio/human-voice.js?v=21').then(m=>{const v=m.humanVoiceState();if(v.warming&&!v.ready)m.releaseHumanVoice()}).catch(()=>{});
+  if(free)void warmFreeAI();
+  if(free)void import('./studio/human-voice.js?v=22').then(m=>{const v=m.humanVoiceState();if(v.warming&&!v.ready)m.releaseHumanVoice()}).catch(()=>{});
   void unlocked.then(async ctx=>{
     if(!active||!dialing||session!==book.session||document.hidden)return;
     if($('ring-tone').checked){ring=connectionTone(ctx);await ring.done}
@@ -867,7 +925,7 @@ function idleMeter(){
   $('audio-level').textContent='— dB';$('spectrum').className='spectrum';bars.forEach(x=>x.style.height='4px');
 }
 function hangup(msg='Call ended'){
-  if(freeTalk&&mobileSafe)void import('./studio/human-voice.js?v=21').then(m=>m.releaseHumanVoice()).catch(()=>{});
+  if(freeTalk&&mobileSafe)void import('./studio/human-voice.js?v=22').then(m=>m.releaseHumanVoice()).catch(()=>{});
   active=false;dialing=false;ring?.cancel();ring=null;clearInterval(callClock);callClock=null;$('call-clock').hidden=true;testing=false;testingMic=false;opening=null;recognizing=false;paused=false;
   if(sampleSegmentId)streaming.cancel(sampleSegmentId);sampleSegmentId=null;
   clearInput('end');book.endAll();stopOutput('end');
@@ -1110,10 +1168,23 @@ $('transcript-toggle').onclick=()=>{
 document.addEventListener?.('keydown',e=>{if(e.key==='Escape'&&!$('drawer').hidden)drawerOpen(false)});
 try{const saved=globalThis.localStorage?.getItem('emily.ringTone');if(saved!==null&&saved!==undefined)$('ring-tone').checked=saved!=='off'}catch{}
 $('ring-tone').onchange=()=>{try{globalThis.localStorage?.setItem('emily.ringTone',$('ring-tone').checked?'on':'off')}catch{}};
-function warmVoiceAtIdle(){
-  if(!active&&!mobileSafe&&$('mode-free')?.getAttribute('aria-pressed')==='true')
-    void import('./studio/human-voice.js?v=21').then(m=>{if(!active)m.warmHumanVoice()}).catch(()=>{});
+let voicePrepJob=null;
+function prepareIdleHumanVoice(){
+  if(active||voicePrepJob)return voicePrepJob;
+  const btn=$('prepare-human-voice');if(btn){btn.disabled=true;btn.textContent='Preparing voice…'}
+  const p=import('./studio/human-voice.js?v=22').then(m=>active?false:m.warmHumanVoice()).then(ok=>{
+    if(btn){btn.disabled=!!ok;btn.textContent=ok?'Neural voice ready':'Prepare neural voice'}
+    return ok;
+  }).catch(()=>{if(btn){btn.disabled=false;btn.textContent='Prepare neural voice'}return false})
+    .finally(()=>{if(voicePrepJob===p)voicePrepJob=null});
+  voicePrepJob=p;return p;
 }
-$('human-voice')?.addEventListener('change',()=>{if(!active)void import('./studio/human-voice.js?v=21').then(m=>{if(!active)m.warmHumanVoice(t=>detail(t))}).catch(()=>{})});
+function warmVoiceAtIdle(){
+  const btn=$('prepare-human-voice');
+  if(btn&&mobileSafe){btn.disabled=false;btn.textContent='Prepare neural voice'}
+  if(!active&&!mobileSafe&&$('mode-free')?.getAttribute('aria-pressed')==='true')void prepareIdleHumanVoice();
+}
+$('human-voice')?.addEventListener('change',()=>{if(!active)void prepareIdleHumanVoice()});
+$('prepare-human-voice')?.addEventListener('click',()=>{if(!active)void prepareIdleHumanVoice()});
 storageNotice();controls();void restore();void prepareStreaming().then(warmVoiceAtIdle);void import('./studio/backup-voice.js?v=21').then(m=>m.warmBackupVoice()).catch(()=>{});
 

@@ -23,7 +23,7 @@ export class IncrementalASR{
   const generation=this.generation;
   this.single=single;
   try{
-   const w=this.worker=this.workerFactory?this.workerFactory():new Worker(new URL('moonshine-worker.js?v=21',ASSETS),{type:'module'});
+   const w=this.worker=this.workerFactory?this.workerFactory():new Worker(new URL('moonshine-worker.js?v=22',ASSETS),{type:'module'});
    w.onmessage=e=>{if(generation===this.generation)this._message(e.data)};
    w.onerror=e=>{
     e.preventDefault?.();

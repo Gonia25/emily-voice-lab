@@ -1,6 +1,6 @@
 import { freeGreeting } from "./free-greeting.js?v=21";
 const VOICES=new Set(["af_heart","af_bella","bf_emma","bf_isabella"]);
-let worker=null,ready=false,warming=null,busy=false,nextId=0,retryAt=0;
+let worker=null,ready=false,warming=null,busy=false,nextId=0,retryAt=0,lastError='';
 const pending=new Map(),WARM_MS=180000,MAX_CACHE_BYTES=4*1024*1024;
 const memory=new Map();let cacheBytes=0;
 const now=()=>Date.now();
@@ -27,7 +27,7 @@ export function sentencesOf(text){
  const parts=line.split(/(?<=[.!?])\s+/).map(part=>part.trim()).filter(part=>part.length>1);
  return parts.length?parts:[line].filter(Boolean);
 }
-export function humanVoiceState(){return {ready,busy,warming:!!warming,retryAt}}
+export function humanVoiceState(){return {ready,busy,warming:!!warming,retryAt,lastError}}
 function normalizePCM(clip){
  const samples=clip?.samples instanceof Float32Array?clip.samples:Float32Array.from(clip?.samples||[]);
  const sampleRate=Number(clip?.sampleRate);
@@ -39,7 +39,7 @@ function normalizePCM(clip){
  return {samples,sampleRate,source:"neural"};
 }
 function dispose(reason="Voice worker stopped",cooldown=10000){
- const old=worker;worker=null;ready=false;warming=null;busy=false;retryAt=now()+cooldown;
+ lastError=String(reason||'');const old=worker;worker=null;ready=false;warming=null;busy=false;retryAt=now()+cooldown;
  for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error(reason))}
  pending.clear();old?.terminate();
 }
@@ -54,8 +54,8 @@ function boot(){
    const p=pending.get(data?.id);if(!p)return;
    if(data.progress){p.progress?.(data.progress);return}
    pending.delete(data.id);clearTimeout(p.timer);
-   if(data.error){p.reject(Error(data.error));if(p.kind==="prepare")dispose("Voice setup failed");return}
-   if(p.kind==="prepare")ready=true;
+   if(data.error){p.reject(Error(data.error));if(p.kind==="prepare")dispose(String(data.error));return}
+   if(p.kind==="prepare"){ready=true;lastError="";}
    p.resolve(data.result);
  };
  w.onerror=w.onmessageerror=e=>{e.preventDefault?.();if(worker===w)dispose("Voice worker failed")};

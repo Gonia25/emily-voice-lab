@@ -104,6 +104,22 @@ var h={NONE:0,UNKNOWN:-1,INVALID_HANDLE:-2,INVALID_ARGUMENT:-3,BUSY:-4};class p 
    scope.postMessage({type:'progress',phase:'initializing',fraction:1});
    network=await f.load({files,modelArch:i.TinyStreaming,
     options:{return_audio_data:'false',transcription_interval:String(interval)}});
+   // Compile the actual streaming inference path before indicating ready,
+   // so the first live sentence doesn't shoulder model cold-start cost.
+   try{
+    scope.postMessage({type:'progress',phase:'warm',fraction:1});
+    const wav=await fetch(new URL('../voice-test.wav',import.meta.url));
+    if(wav.ok){
+     const bytes=await wav.arrayBuffer(),dv=new DataView(bytes);
+     let pos=12;while(pos+8<dv.byteLength&&dv.getUint32(pos,false)!==0x64617461)pos+=8+dv.getUint32(pos+4,true)+(dv.getUint32(pos+4,true)%2);
+     if(pos+8<dv.byteLength){
+      const size=Math.min(19200,Math.floor(dv.getUint32(pos+4,true)/2)),pcm=new Float32Array(size);
+      for(let k=0;k<size;k++)pcm[k]=dv.getInt16(pos+8+2*k,true)/32768;
+      const warm=network.createStream({updateInterval:interval});
+      try{warm.start();warm.addAudio(pcm,16000);warm.transcribe();warm.stop()}finally{warm.close()}
+     }
+    }
+   }catch{}
    scope.postMessage({type:'loaded',runtime,receipts:true});
   }catch(e){scope.postMessage({type:'failed',message:String(e.message||e),retry:runtime==='threaded'&&!e.asset})}
  }

@@ -52,17 +52,19 @@ export function endpointMs({text='',voicedMs=0,overlap=false,questionExpected=fa
  const unfinished=/[,;:]\s*$/.test(text)||(!/-[a-z]+[?.!]?$/i.test(text.trim())&&/\b(and|but|because|so|if|when|that|to|the|a|an|with|for|of|in|than|or|my|your|our|i|we|you|he|she|they|um|uh)$/.test(t))||
  /^(i think|i was|i am|i want|it depends|i would|i could|i have|i mean|let me|we need|i guess)$/.test(t)||
  (/^(if|because|when|unless|although)\b/.test(t)&&w.length<=6)||
- /^(?:i (?:would like|want|need) to know|i was wondering|the thing is|let me think|what i mean is|i am trying to say|i'm trying to say)$/.test(t);
+ // Incomplete clauses, even when ASR guesses a period, need a longer
+ // pause than a complete answer. No lexical token alone forces a reply.
+ /^(?:i (?:would like|want|need|wanted)(?: to(?: know| ask| say| explain| tell you)?)?|i (?:was|am) (?:wondering|thinking)|i have a question|the thing is|let me think|what i mean is|my question is|i am trying to say|i'm trying to say)$/.test(t);
  const unchanged=lastChangeAt>0&&performance.now()-lastChangeAt>=350;
  const settled=stable||unchanged;
  if(patient){
   // Measured Skybots demos: 60% of acoustic gaps are under 450ms.
   // Never treat those natural gaps as the end of a thought.
-  if(unfinished)return settled?1120:1450;
-  if(questionExpected&&w.length<=3&&settled&&voicedMs>=180)return 580;
-  if(w.length>=3&&settled&&/[?!.]$/.test(text.trim()))return 610;
+  if(unfinished)return settled?1380:1550;
+  if(questionExpected&&w.length<=3&&settled&&voicedMs>=180)return 540;
+  if(w.length>=3&&settled&&/[?!.]$/.test(text.trim()))return 580;
   if(w.length<=2)return settled?750:1060;
-  return settled?760:1120;
+  return settled?710:1120;
  }
  // A productive pause takes precedence over punctuation guessed by ASR.
  if(unfinished)return 960;

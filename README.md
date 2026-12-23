@@ -1,5 +1,9 @@
-# Emily · Skybots Voice Lab (v14)
+# Emily · Skybots Voice Lab
 
-Browser-only voice rehearsal. The app has no sign-in page and needs HTTPS and microphone permission. Use fictional details. The optional hosted AI mode sends only opted-in fictional text and may have provider limits. Local modes can require a one-time model download. GitHub Pages does not serve the Cloudflare `_headers` file as HTTP headers; the speech and CPU engines use their existing single-thread paths on pages that lack cross-origin isolation.
+A browser-based voice rehearsal tool. HTTPS and microphone permission are needed for spoken input. No login or payment required.
 
-Publishing: upload the **contents** of this folder (including index.html and assets) to a new public repository. In Settings → Pages, select Deploy from a branch → main → / (root) and Save. No build command is required. Do not upload `.git`, secrets or private conversations.
+**Just talk** uses live local speech recognition and a free hosted language model for fictional practice text. Microphone audio stays on-device. Provider rate and availability limits apply. The captured greeting uses recorded neural audio. The live voice engine uses neural synthesis when prepared, an installed English voice when available, and an independent local diagnostic voice as a final audible fallback. Preparing the optional neural voice downloads model files; it is not required to start a call.
+
+**Use the script** uses the original local Emily pathway. All calls and appointments are simulated. No actual telephone call is made.
+
+GitHub Pages: publish this repository's main branch from the root. No build command is required. Do not upload secrets or real customer conversations.

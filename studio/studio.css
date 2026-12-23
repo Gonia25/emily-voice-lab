@@ -15,3 +15,6 @@ body.face #mobile-notice{display:none!important}
 .human-voice{flex-basis:100%;display:flex;align-items:center;justify-content:center;gap:8px;color:#a9adbb;font-size:13px}
 .human-voice select{width:auto;min-width:180px;min-height:40px}
 body.face.script-mode .human-voice{display:none}
+
+.call-choice .voice-prep{flex-basis:auto;min-width:0;margin:0 auto;border:0;background:transparent;color:#aab8c7;font-size:12px;padding:2px 6px;min-height:26px;box-shadow:none}
+body.face.script-mode #prepare-human-voice{display:none!important}

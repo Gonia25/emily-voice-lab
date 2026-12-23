@@ -21,6 +21,19 @@ function spoken(text){
   return line
 }
 
+// Warm the existing free model once per page/session. This is a fixed,
+// non-personal probe, never user audio or conversation history. It runs
+// during the ring / greeting, never on a response's critical path.
+let warmAt=0,warmJob;
+export function warmFreeAI(){
+ if(warmJob||Date.now()-warmAt<300000)return warmJob;
+ warmAt=Date.now();
+ const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),5000);
+ warmJob=fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},signal:ctl.signal,
+   body:JSON.stringify({model,messages:[{role:"user",content:"Say ready."}],max_tokens:5,temperature:0,reasoning:{enabled:false},include_reasoning:false})})
+  .then(r=>r.ok?r.json():null).catch(()=>null).finally(()=>{clearTimeout(timer);warmJob=null});
+ return warmJob;
+}
 export async function emilyReply(history, signal){
   const messages=[
     {role:"system", content:system},
