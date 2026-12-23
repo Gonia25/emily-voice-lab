@@ -40,7 +40,7 @@ async function generate(text,speed=1){
  for(const ids of pieces){
   const tokens=new BigInt64Array(ids.map(BigInt));
   const scale=config.inference||{};
-  const result=await engine.run({input:new ort.Tensor('int64',tokens,[1,tokens.length]),input_lengths:new ort.Tensor('int64',BigInt64Array.of(BigInt(tokens.length)),[1]),scales:new ort.Tensor('float32',Float32Array.of(scale.noise_scale??.667,(scale.length_scale??1)/Math.max(.82,Math.min(1.18,Number(speed)||1)),scale.noise_w??.8),[3])});
+  const result=await engine.run({input:new ort.Tensor('int64',tokens,[1,tokens.length]),input_lengths:new ort.Tensor('int64',BigInt64Array.of(BigInt(tokens.length)),[1]),scales:new ort.Tensor('float32',Float32Array.of(scale.noise_scale??.667,(scale.length_scale??1)/Math.max(.75,Math.min(1.8,Number(speed)||1)),scale.noise_w??.8),[3])});
   const data=result.output.data;if(!data?.length)throw Error('Neural voice did not generate audio');
   const samples=trim(Float32Array.from(data),config.audio.sample_rate);audio.push(samples);length+=samples.length;
  }
@@ -71,5 +71,5 @@ async function prepare(progress){
 self.onmessage=async({data})=>{const {id,kind,text,speed}=data,progress=p=>postMessage({id,progress:p});try{
  await prepare(progress);if(kind==='prepare')return postMessage({id,result:true});
  if(kind!=='generate')throw Error('Unknown voice request');
- const line=String(text).slice(0,500),cached=(speed===undefined||speed===1)&&greetingCache.get(line);const result=cached?{samples:cached.samples.slice(),sampleRate:cached.sampleRate}:await generate(line,speed);postMessage({id,result},[result.samples.buffer]);
+ const line=String(text).slice(0,1200),cached=(speed===undefined||speed===1)&&greetingCache.get(line);const result=cached?{samples:cached.samples.slice(),sampleRate:cached.sampleRate}:await generate(line,speed);postMessage({id,result},[result.samples.buffer]);
 }catch(e){postMessage({id,error:String(e?.message||e)})}};

@@ -2,11 +2,11 @@ import {conditionNeural} from './acoustic/safety.mjs';
 import * as score from './lib/live.mjs';
 import {compile} from './lib/score.mjs';
 import {firstSpan} from './lib/import.mjs';
-import {deliveryPlan,phraseGap,focusHints} from './studio/voice-delivery.js?v=28';
-import {goalTurn} from './goal-turn.js?v=20';
+import {deliveryPlan,phraseGap,focusHints,PACE,PACE_KOKORO} from './studio/voice-delivery.js?v=29';
+import {goalTurn} from './goal-turn.js?v=29';
 import {connectPair} from './pair-engine.js';
 import {connectCloud} from './cloud-engine.js';
-import {emilyReply,warmFreeAI} from './studio/talk.js?v=28';
+import {emilyReply,warmFreeAI} from './studio/talk.js?v=29';
 const objectiveTrial=true;
 import {normalize,scriptedText} from './engine.js';
 import {isStop,normalized} from './pathway-policy.js';
@@ -18,14 +18,14 @@ import {rankedNativeVoices,nativeVoiceLabel,configureNativeUtterance} from './na
 import {loadWithRecovery} from './model-recovery.js';
 import {resolveTurn,fastRoute,literalReply,fallbackTurn,markDelivered,redactPractice} from './fast-turn.js';
 import {lowMemoryProfile,allowedMobileModel,selectMobileModel,crashKey} from './mobile-profile.js';
-import {creativityValue,composeTurn} from './creative-turn.js';
+import {creativityValue,composeTurn} from './creative-turn.js?v=29';
 import {assessOverlap,endpointMs,turnContextPrompt,stablePrefix} from './turn-flow.js?v=22';
 import {SpeechGate} from './speech-vad.js?v=25';
 import {IncrementalASR} from './stream-asr.js?v=24';
 import {BrowserSpeech} from './browser-speech.js?v=25';
 import {TurnBook,bounded} from './turn-book.js?v=26';
 import * as voice from './neural-emily.js';
-import {speakHuman,humanVoiceState,warmHumanVoice,releaseHumanVoice,selectHumanVoice} from './studio/human-voice.js?v=28';
+import {speakHuman,humanVoiceState,warmHumanVoice,releaseHumanVoice,selectHumanVoice} from './studio/human-voice.js?v=29';
 const $=id=>document.getElementById(id),now=()=>performance.now();
 const speech=window.speechSynthesis;
 // A voice must be genuinely neural or an explicitly high-quality installed voice.
@@ -744,7 +744,7 @@ async function speak(j){
       const candidate=j.overlay?.get(node.id)??compile(firstSpan(node.prompt),{vars,spaceTiming:true});
       const rebased=score.rebaseCues(candidate,j.line);if(rebased)cues=rebased.cues;
     }
-    const parts=deliveryPlan(j.line,{preset:j.neutral?'original':j.preset,cues});if(!parts.length)throw Error('Empty voice reply');
+    const parts=deliveryPlan(j.line,{preset:j.neutral?'original':j.preset,cues,pace:humanVoiceState().voice==='studio'?PACE_KOKORO:PACE});if(!parts.length)throw Error('Empty voice reply');
     const synth=part=>speakHuman(part.text,'af_heart',{signal,timeoutMs:44000,allowWarm:true,speed:part.rate*j.rate});
     // Rendering the next sentence while the first plays avoids waiting for a full reply.
     let upcoming=synth(parts[0]).then(clip=>({clip}),error=>({error}));
@@ -755,8 +755,9 @@ async function speak(j){
       let clip=result.clip;
       if(i+1<parts.length)upcoming=synth(parts[i+1]).then(clip=>({clip}),error=>({error}));
       const part=parts[i];
-      if(part.pitch||part.bend||part.gain||part.focus.length){
-        const plan={ops:{preset:'original',pitchST:part.pitch,endST:part.bend,gainDb:part.gain,emphasis:focusHints(clip,part)},why:[]};
+      // v29: pitch shifting (which also moved formants) is gone; only volume/emphasis shaping remains.
+      if(part.gain||part.focus.length){
+        const plan={ops:{preset:'original',pitchST:0,endST:0,gainDb:part.gain,emphasis:focusHints(clip,part)},why:[]};
         const rendered=await score.processPCM(clip,plan,j,now()+1500,current);if(!current())return;clip=rendered.p;
       }
       clip=phraseGap(clip,part.pause,part.explicit);

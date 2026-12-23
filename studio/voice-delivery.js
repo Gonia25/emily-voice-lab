@@ -21,7 +21,12 @@ function natural(t){
  }
  return out;
 }
-export function deliveryPlan(text,{preset='original',cues=[],maxChars=165}={}){
+// v29: the first unit is the first sentence (fast first audio); later units merge
+// whole sentences up to about 300 characters so the voice reads natural thoughts.
+export const PACE=1.45;
+// Kokoro speeds up faster than Piper for the same speed value (measured).
+export const PACE_KOKORO=1.25;
+export function deliveryPlan(text,{preset='original',cues=[],maxChars=300,firstMaxChars=170,pace=PACE}={}){
  const raw=String(text||'');if(!raw.trim())return [];
  const cuts=natural(raw);for(const q of cues){
   if(q.kind==='pause'&&q.a>0&&q.a<raw.length&&q.value?.ms>=100)cuts.push({at:q.a,kind:q.value.fixed?'explicit':q.value.why==='ellipsis'?'ellipsis':'cue',ms:q.value.ms});
@@ -31,9 +36,15 @@ export function deliveryPlan(text,{preset='original',cues=[],maxChars=165}={}){
  while(start<raw.length){
   while(/\s/u.test(raw[start]||'')&&start<raw.length)start++;
   if(start>=raw.length)break;
-  const limit=Math.min(raw.length,start+maxChars);
+  const first=parts.length===0;
+  const limit=Math.min(raw.length,start+(first?Math.min(firstMaxChars,maxChars):maxChars));
   let eligible=cuts.filter(c=>c.at>start&&c.at<=limit&&hasText(raw.slice(start,c.at)));
-  let strong=eligible.find(c=>['sentence','ellipsis','explicit','cue','scope','line'].includes(c.kind)&&(c.at-start>=12||['explicit','scope','ellipsis'].includes(c.kind)));
+  const isStrong=c=>['sentence','ellipsis','explicit','cue','scope','line'].includes(c.kind)&&(c.at-start>=12||['explicit','scope','ellipsis'].includes(c.kind));
+  // Later units take the LAST sentence end that fits, merging short sentences.
+  const strongs=eligible.filter(isStrong);
+  let strong=first?strongs[0]:strongs.at(-1);
+  // Never merge across an authored pause or a line break.
+  if(!first&&strong){const hard=strongs.find(c=>['explicit','cue','line'].includes(c.kind));if(hard&&hard.at<strong.at)strong=hard;}
   let selected=strong||(limit<raw.length?eligible.at(-1):null);
   // Don't split a small interjection from its answer unless there is an actual pause.
   let end=selected?.at||limit;
@@ -41,7 +52,7 @@ export function deliveryPlan(text,{preset='original',cues=[],maxChars=165}={}){
   if(end<=start)end=limit;
   let line=raw.slice(start,end).trim();if(!line){start=end;continue}
   const neighbors=cues.filter(q=>q.a<end&&q.b>start),bound=cues.filter(q=>q.kind==='pause'&&Math.abs(q.a-end)<=1);
-  let rate=style[preset]||1, pitch=0,gain=0,focus=[];
+  let rate=(style[preset]||1)*pace, pitch=0,gain=0,focus=[];
   if(empathy.test(line)){rate*=.94;pitch-=.25;gain-=.6;}else if(happy.test(line)){rate*=1.045;pitch+=.45;gain+=.8;}
   if(/[!?][”"’']?$/.test(line)){if(line.includes('!')){rate*=1.035;pitch+=.3;gain+=.7;}else rate*=.985;}
   if(/\.{2,}|…/.test(line))rate*=.96;
@@ -54,12 +65,14 @@ export function deliveryPlan(text,{preset='original',cues=[],maxChars=165}={}){
   // Native punctuation supplies the main contour. Only explicit repeated
   // punctuation or authored controls get a small additional bend.
   let bend=terminal?.value?.endST&&Math.abs(terminal.value.endST)>.6?terminal.value.endST*.6:/\?{2,}[”"’']?$/.test(line)?.6:0;
-  let pause=selected?.kind==='ellipsis'?290:selected?.kind==='sentence'?170:selected?.kind==='clause'?95:selected?.kind==='line'?220:0;
+  // v29: short joins. The neural voice already leaves its own breath at sentence ends.
+  let pause=selected?.kind==='ellipsis'?160:selected?.kind==='sentence'?60:selected?.kind==='clause'?40:selected?.kind==='line'?90:0;
   for(const q of bound)pause=Math.max(pause,q.value.ms||0);
   if(selected?.ms)pause=Math.max(pause,selected.ms);
   if(end>=raw.length)pause=0;
   const explicit=bound.some(q=>q.value.fixed)||selected?.kind==='explicit';
-  parts.push({text:line,rate:clamp(rate,.82,1.15),pitch:clamp(pitch,-1.5,1.5),bend:clamp(bend,-1,1),gain:clamp(gain,-3,3),pause:clamp(pause,0,750),explicit,focus});
+  // v29: no pitch shifts or end-of-phrase pitch bends; pace comes from the model's own speed.
+  parts.push({text:line,rate:clamp(rate,.8,1.8),pitch:0,bend:0,gain:clamp(gain,-3,3),pause:clamp(pause,0,750),explicit,focus});
   start=end;
  }
  return parts;

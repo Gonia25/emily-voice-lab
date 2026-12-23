@@ -57,7 +57,7 @@ const runtime=async progress=>{
  })().catch(e=>{loading=null;throw e});return loading;
 };
 async function generate(text,speed,progress){
- const tts=await runtime(progress);const raw=await tts.generate(text,{voice:'af_heart',speed:Math.max(.82,Math.min(1.18,Number(speed)||1))});
+ const tts=await runtime(progress);const raw=await tts.generate(text,{voice:'af_heart',speed:Math.max(.75,Math.min(1.8,Number(speed)||1))});
  const samples=new Float32Array(raw.audio??raw.data),sampleRate=raw.sampling_rate;
  if(!samples.length||!sampleRate)throw Error('No speech generated');return {samples,sampleRate};
 }
@@ -71,7 +71,7 @@ self.onmessage=({data})=>{queue=queue.catch(()=>{}).then(async()=>{
    return postMessage({id,result:true});
   }
   if(kind!=='generate')throw Error('Unknown request');
-  const line=String(text);if(!line||line.length>500)throw Error('Speech chunk out of bounds');
+  const line=String(text);if(!line||line.length>1200)throw Error('Speech chunk out of bounds');
   const cached=speed===1&&greetingCache.get(line);
   const result=cached?{samples:cached.samples.slice(),sampleRate:cached.sampleRate}:await generate(line,speed,progress);
   postMessage({id,result},[result.samples.buffer]);

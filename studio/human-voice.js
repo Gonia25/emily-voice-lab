@@ -1,3 +1,4 @@
+import {speakableText} from './speech-text.js?v=29';
 
 const VOICES=new Set(["af_heart","af_bella","bf_emma","bf_isabella"]);
 let selectedVoice='live';
@@ -12,13 +13,8 @@ function cache(key,clip){
   return clip;
 }
 export function normalizeSpeech(text,maxChars=500,terminal=true){
- let line=String(text||"")
-    .replace(/<[^>]+>/g," ")
-    .replace(/&/g," and ")
-    .replace(/\b(?:Dr|Mr|Mrs|Ms)\./gi,match=>match.replace(".",""))
-    .replace(/\b(\d+(?:\.\d+)?)\s*%/g,"$1 percent")
-    .replace(/\$(\d+(?:\.\d+)?)/g,"$1 dollars")
-    .replace(/\s+/g," ").trim().slice(0,maxChars);
+ let line=speakableText(text);
+ if(line.length>maxChars){const cut=line.lastIndexOf(' ',maxChars);line=line.slice(0,cut>maxChars*0.6?cut:maxChars).trim();}
  if(terminal&&line&&!/[.!?…]$/.test(line))line+=".";
  return line;
 }
@@ -71,7 +67,7 @@ export function selectHumanVoice(kind){const value=kind==='studio'?'studio':'liv
 function boot(){
  if(worker)return worker;
  if(typeof Worker==="undefined")throw Error("Neural worker unavailable");
- const w=selectedVoice==='studio'?new Worker(new URL("./expressive-voice-worker.js?v=28",import.meta.url),{type:"module"}):new Worker(new URL("./natural-voice-worker.js?v=28",import.meta.url));
+ const w=selectedVoice==='studio'?new Worker(new URL("./expressive-voice-worker.js?v=29",import.meta.url),{type:"module"}):new Worker(new URL("./natural-voice-worker.js?v=29",import.meta.url));
  worker=w;
  w.onmessage=({data})=>{
    if(worker!==w)return;
@@ -113,10 +109,10 @@ function abortable(task,signal){
  });
 }
 export async function speakHuman(text,voiceId,{signal,timeoutMs=30000,onStatus,allowWarm=true,speed=1}={}){
- const voice=VOICES.has(voiceId)?voiceId:"af_heart",line=normalizeSpeech(text,500,false);
+ const voice=VOICES.has(voiceId)?voiceId:"af_heart",line=normalizeSpeech(text,1200,false);
  if(!line)throw Error("Nothing to say");
  if(signal?.aborted)throw new DOMException("Cancelled","AbortError");
- const pace=Math.max(.82,Math.min(1.18,Number(speed)||1));
+ const pace=Math.max(.75,Math.min(1.8,Number(speed)||1));
  const key=selectedVoice+"|"+voice+"|"+pace.toFixed(3)+"|"+line;
  if(memory.has(key))return memory.get(key);
  
