@@ -1,9 +1,12 @@
 import {conditionNeural} from './acoustic/safety.mjs';
 import * as score from './lib/live.mjs';
+import {compile} from './lib/score.mjs';
+import {firstSpan} from './lib/import.mjs';
+import {deliveryPlan,phraseGap,focusHints} from './studio/voice-delivery.js?v=28';
 import {goalTurn} from './goal-turn.js?v=20';
 import {connectPair} from './pair-engine.js';
 import {connectCloud} from './cloud-engine.js';
-import {emilyReply,warmFreeAI} from './studio/talk.js?v=27';
+import {emilyReply,warmFreeAI} from './studio/talk.js?v=28';
 const objectiveTrial=true;
 import {normalize,scriptedText} from './engine.js';
 import {isStop,normalized} from './pathway-policy.js';
@@ -22,7 +25,7 @@ import {IncrementalASR} from './stream-asr.js?v=24';
 import {BrowserSpeech} from './browser-speech.js?v=25';
 import {TurnBook,bounded} from './turn-book.js?v=26';
 import * as voice from './neural-emily.js';
-import {speakHuman,sentencesOf,freeSpeechChunks,humanVoiceState,warmHumanVoice,releaseHumanVoice} from './studio/human-voice.js?v=27';
+import {speakHuman,humanVoiceState,warmHumanVoice,releaseHumanVoice,selectHumanVoice} from './studio/human-voice.js?v=28';
 const $=id=>document.getElementById(id),now=()=>performance.now();
 const speech=window.speechSynthesis;
 // A voice must be genuinely neural or an explicitly high-quality installed voice.
@@ -110,6 +113,7 @@ async function enableMicPreflight(){
   }finally{if(ticket===micPreflightTicket){micPreflightJob=null;controls()}}
 }
 function controls(){
+  if($('voice-quality'))$('voice-quality').disabled=active||voicePrepState==='loading';
   const busy=!!foreground||testing||dialing;$('forget').disabled=active||testing;
   $('call').disabled=($('mode-free')?.getAttribute('aria-pressed')!=='true'&&!graph)||active||busy||!!micPreflightJob;
   renderMicPreflight();
@@ -712,7 +716,7 @@ async function playFreeChunk(j,clip){
   if(!samples.length)return false;
   let sum=0;for(const x of samples)if(Number.isFinite(x))sum+=x*x;
   if(Math.sqrt(sum/samples.length)<.0001)return false;
-  const rate=clip.sampleRate||24000,playRate=freeTalk?1:j.rate,ms=1000*samples.length/rate/playRate;
+  const rate=clip.sampleRate||24000,playRate=1,ms=1000*samples.length/rate/playRate;
   j.via='human';j.duration=(j.duration||0)+ms;
   j.scheduled=true;phase();audio.duck?.(false);
   book.phase(j,'scheduled',Math.ceil(ms*2.5+5000),'noEnd','generated');
@@ -723,7 +727,7 @@ async function playFreeChunk(j,clip){
     const timer=setTimeout(()=>finish(false),Math.ceil(ms*2.5+4000));
     j.abort.signal.addEventListener('abort',cancel,{once:true});
     audio.play(samples,rate,()=>finish(heard),playRate,{isCurrent:current,onFirstOutput:({at})=>{heard=true;audible(j,at);
-      $('call-voice').textContent='Emily · natural AI voice';detail('Natural neural Emily voice · generated locally');
+      $('call-voice').textContent='Emily · '+(humanVoiceState().voice==='studio'?'Studio blend':'Live neural voice');detail('Expressive speech · generated locally');
     }}).then(ok=>{if(!ok)finish(false)}).catch(()=>finish(false));
   });
   return played&&current();
@@ -735,8 +739,13 @@ async function speak(j){
   prepare();status('Preparing Emily’s voice…','Your microphone stays available.');
   try{
     await audio.unlock();
-    const parts=freeTalk?freeSpeechChunks(j.line):(j.preset!=='original'||j.interpret)?[j.line]:sentencesOf(j.line);if(!parts.length)throw Error('Empty voice reply');
-    const synth=part=>speakHuman(part,'af_heart',{signal,timeoutMs:44000,allowWarm:true});
+    let cues=[];
+    if(!freeTalk&&j.interpret&&node&&literalReply(node,vars)===j.line){
+      const candidate=j.overlay?.get(node.id)??compile(firstSpan(node.prompt),{vars,spaceTiming:true});
+      const rebased=score.rebaseCues(candidate,j.line);if(rebased)cues=rebased.cues;
+    }
+    const parts=deliveryPlan(j.line,{preset:j.neutral?'original':j.preset,cues});if(!parts.length)throw Error('Empty voice reply');
+    const synth=part=>speakHuman(part.text,'af_heart',{signal,timeoutMs:44000,allowWarm:true,speed:part.rate*j.rate});
     // Rendering the next sentence while the first plays avoids waiting for a full reply.
     let upcoming=synth(parts[0]).then(clip=>({clip}),error=>({error}));
     for(let i=0;i<parts.length;i++){
@@ -745,10 +754,12 @@ async function speak(j){
       if(result.error)throw result.error;
       let clip=result.clip;
       if(i+1<parts.length)upcoming=synth(parts[i+1]).then(clip=>({clip}),error=>({error}));
-      if(!freeTalk&&(j.preset!=='original'||j.interpret)){
-        const plan=score.planFor(j,node,vars,literalReply,null);
-        if(plan){const rendered=await score.processPCM(clip,plan,j,now()+1500,current);if(!current())return;clip=rendered.p;j.delivery=score.status(plan,rendered)}
+      const part=parts[i];
+      if(part.pitch||part.bend||part.gain||part.focus.length){
+        const plan={ops:{preset:'original',pitchST:part.pitch,endST:part.bend,gainDb:part.gain,emphasis:focusHints(clip,part)},why:[]};
+        const rendered=await score.processPCM(clip,plan,j,now()+1500,current);if(!current())return;clip=rendered.p;
       }
+      clip=phraseGap(clip,part.pause,part.explicit);
       if(!await playFreeChunk(j,clip)){if(current())book.finish(j,'unavailable');return}
     }
     if(current())completed(j);
@@ -1139,6 +1150,7 @@ $('ring-tone').onchange=()=>{try{globalThis.localStorage?.setItem('emily.ringTon
 let voicePrepJob=null;
 function prepareIdleHumanVoice(){
   if(active||voicePrepJob)return voicePrepJob;
+  selectHumanVoice($('voice-quality')?.value||'live');
   const btn=$('prepare-human-voice');
   if(humanVoiceState().ready){voicePrepState='ready';if(btn){btn.disabled=true;btn.textContent='Natural voice ready'}controls();return Promise.resolve(true)}
   voicePrepState='loading';if(btn){btn.disabled=true;btn.textContent='Preparing natural voice…'}controls();
@@ -1149,5 +1161,7 @@ function prepareIdleHumanVoice(){
   voicePrepJob=p;return p;
 }
 function warmVoiceAtIdle(){if(!active&&!voicePrepJob&&voicePrepState!=='failed')void prepareIdleHumanVoice()}
+try{const saved=localStorage.getItem('emily.voiceQuality');if(saved==='studio'||saved==='live')$('voice-quality').value=saved;}catch{}
+$('voice-quality')?.addEventListener('change',()=>{if(!active&&!voicePrepJob){const selected=$('voice-quality').value;try{localStorage.setItem('emily.voiceQuality',selected)}catch{}selectHumanVoice(selected);voicePrepState='idle';void prepareIdleHumanVoice();}});
 $('prepare-human-voice')?.addEventListener('click',()=>{if(!active)void prepareIdleHumanVoice()});
 storageNotice();controls();void restore();void prepareIdleHumanVoice().finally(()=>prepareStreaming());

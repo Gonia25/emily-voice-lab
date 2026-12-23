@@ -136,3 +136,6 @@ Runtime source: https://github.com/microsoft/onnxruntime/tree/v1.17.3
 Pronunciation source: https://github.com/rhasspy/piper-phonemize and https://github.com/espeak-ng/espeak-ng
 Pinned browser runtime assets: https://github.com/piper-tts/piper-tts.github.io/tree/533f940c86e353b5504d34d62ab5107894271d3b/vendor
 All conversation text and PCM for speech output stay in the local browser; only static runtime/model assets are downloaded. No hosted speech generation.
+
+Expressive voices (v28): Live uses Piper VITS en_US-kristin-medium, a U.S. English female voice trained on approximately 11.5 hours of public-domain LibriVox recordings. Pinned model card: https://huggingface.co/rhasspy/piper-voices/blob/375a0fe641dea077c2a47b4e9a056d6da521eed3/en/en_US/kristin/medium/MODEL_CARD
+Studio uses a new interpolation of four published Kokoro-82M-v1.0 voice-style tensors: 48% af_heart, 32% af_sarah, 12% af_nicole, 8% af_bella. All weights are SHA-256 verified against the pinned model revision above. The open model is Apache-2.0; see neural-assets/KOKORO-LICENSE.txt. No imitation of an identified speaker or third-party recorded call. No voice cloning of an individual. Speech is generated entirely on the device; Studio can be slower on CPU-only devices. Both modes use neural speech only, with native duration control and a separate bounded prosody plan.

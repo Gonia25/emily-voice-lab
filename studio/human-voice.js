@@ -1,5 +1,6 @@
 
 const VOICES=new Set(["af_heart","af_bella","bf_emma","bf_isabella"]);
+let selectedVoice='live';
 let worker=null,ready=false,warming=null,busy=false,nextId=0,retryAt=0,lastError='',generationJob=null;
 const pending=new Map(),WARM_MS=180000,MAX_CACHE_BYTES=4*1024*1024;
 const memory=new Map();let cacheBytes=0;
@@ -10,16 +11,15 @@ function cache(key,clip){
   while(cacheBytes>MAX_CACHE_BYTES&&memory.size){const k=memory.keys().next().value;cacheBytes-=memory.get(k).samples.byteLength;memory.delete(k)}
   return clip;
 }
-export function normalizeSpeech(text,maxChars=500){
+export function normalizeSpeech(text,maxChars=500,terminal=true){
  let line=String(text||"")
     .replace(/<[^>]+>/g," ")
     .replace(/&/g," and ")
-    .replace(/\s*\.{3,}\s*/g,", ")
     .replace(/\b(?:Dr|Mr|Mrs|Ms)\./gi,match=>match.replace(".",""))
     .replace(/\b(\d+(?:\.\d+)?)\s*%/g,"$1 percent")
     .replace(/\$(\d+(?:\.\d+)?)/g,"$1 dollars")
     .replace(/\s+/g," ").trim().slice(0,maxChars);
- if(line&&!/[.!?]$/.test(line))line+=".";
+ if(terminal&&line&&!/[.!?…]$/.test(line))line+=".";
  return line;
 }
 export function sentencesOf(text){
@@ -50,7 +50,7 @@ export function freeSpeechChunks(text){
  }
  if(chunk)chunks.push(chunk);return chunks;
 }
-export function humanVoiceState(){return {ready,busy,warming:!!warming,retryAt,lastError}}
+export function humanVoiceState(){return {ready,busy,warming:!!warming,retryAt,lastError,voice:selectedVoice}}
 function normalizePCM(clip){
  const samples=clip?.samples instanceof Float32Array?clip.samples:Float32Array.from(clip?.samples||[]);
  const sampleRate=Number(clip?.sampleRate);
@@ -67,10 +67,11 @@ function dispose(reason="Voice worker stopped",cooldown=10000){
  pending.clear();old?.terminate();
 }
 export function releaseHumanVoice(){dispose("Voice released",0)}
+export function selectHumanVoice(kind){const value=kind==='studio'?'studio':'live';if(value!==selectedVoice){dispose("Voice changed",0);memory.clear();cacheBytes=0;selectedVoice=value;}return selectedVoice;}
 function boot(){
  if(worker)return worker;
  if(typeof Worker==="undefined")throw Error("Neural worker unavailable");
- const w=new Worker(new URL("./piper-voice-worker.js?v=25",import.meta.url));
+ const w=selectedVoice==='studio'?new Worker(new URL("./expressive-voice-worker.js?v=28",import.meta.url),{type:"module"}):new Worker(new URL("./natural-voice-worker.js?v=28",import.meta.url));
  worker=w;
  w.onmessage=({data})=>{
    if(worker!==w)return;
@@ -111,16 +112,17 @@ function abortable(task,signal){
   task.then(x=>{signal.removeEventListener("abort",abort);resolve(x)},e=>{signal.removeEventListener("abort",abort);reject(e)})
  });
 }
-export async function speakHuman(text,voiceId,{signal,timeoutMs=30000,onStatus,allowWarm=true}={}){
- const voice=VOICES.has(voiceId)?voiceId:"af_heart",line=normalizeSpeech(text);
+export async function speakHuman(text,voiceId,{signal,timeoutMs=30000,onStatus,allowWarm=true,speed=1}={}){
+ const voice=VOICES.has(voiceId)?voiceId:"af_heart",line=normalizeSpeech(text,500,false);
  if(!line)throw Error("Nothing to say");
  if(signal?.aborted)throw new DOMException("Cancelled","AbortError");
- const key=voice+"|"+line;
+ const pace=Math.max(.82,Math.min(1.18,Number(speed)||1));
+ const key=selectedVoice+"|"+voice+"|"+pace.toFixed(3)+"|"+line;
  if(memory.has(key))return memory.get(key);
  
  if(!ready){if(allowWarm)await abortable(warmHumanVoice(onStatus),signal);if(!ready)throw Error("Natural voice is not ready")}
  if(generationJob){await abortable(generationJob.catch(()=>null),signal);if(signal?.aborted)throw new DOMException("Cancelled","AbortError");if(!ready)throw Error("Natural voice not ready after interruption")}
  busy=true;
- const job=request("generate",{text:line,voice},Math.max(300,Math.min(45000,timeoutMs))).then(normalizePCM).then(clip=>cache(key,clip)).finally(()=>{if(generationJob===job){generationJob=null;busy=false}});generationJob=job;
+ const job=request("generate",{text:line,voice,speed:pace},Math.max(300,Math.min(45000,timeoutMs))).then(normalizePCM).then(clip=>cache(key,clip)).finally(()=>{if(generationJob===job){generationJob=null;busy=false}});generationJob=job;
  return abortable(job,signal);
 }

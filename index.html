@@ -42,15 +42,15 @@
 <label>First name<input id="first" value="Daniel" maxlength="50" autocomplete="off"></label>
 <label>Speech recognition<select id="input-mode"><option value="local">Local streaming · local backup</option><option value="native" disabled>Provider dictation unavailable in private mode</option></select></label>
 <label>Delivery<select id="delivery-style"><option value="original">Original</option><option value="persuasive">Persuasive</option><option value="energetic">Energetic</option><option value="empathetic">Warm and empathetic</option><option value="soft">Soft and reflective</option><option value="confident">Calm and confident</option></select></label>
-<label class="check"><input type="checkbox" id="delivery-cues">Interpret authored delivery cues</label>
-<p class="mini">Original + cues off is the reference recording. Enable cues for punctuation and tone; select a personality for both AI wording and voice. Changes apply to the next turn. Local device voices receive broad hints only.</p>
+<label class="check"><input type="checkbox" id="delivery-cues" checked>Interpret authored delivery cues</label>
+<p class="mini">Natural pacing is always active. Authored cues add scoped emphasis and deliberate pauses.</p>
 <label hidden>Output<select id="output-mode"><option value="neural">Natural voice</option></select></label>
-<label>Device voice<select id="voice"><option value="">Auto · best local voice</option></select></label>
+<label>Voice quality<select id="voice-quality"><option value="live" selected>Live · expressive female neural voice</option><option value="studio">Studio · custom female blend (slower)</option></select></label><p class="mini">Studio blends four open neural voice styles and can take substantially longer per reply on slower devices. Voice changes apply before a call.</p><label>Device voice<select id="voice"><option value="">Auto · best local voice</option></select></label>
 <label hidden><input type="checkbox" id="emily-only" checked>Natural voice only</label>
 <label class="check"><input type="checkbox" id="alternate">Try alternate delivery on selected lines</label>
 <label class="check"><input type="checkbox" id="duck">Soften Emily while checking an interruption</label>
 <div class="row"><label>Speaking speed<input id="rate" type="range" min=".75" max="1.25" step=".05" value="1"></label><output for="rate" id="ratevalue">1.00×</output></div>
-<p class="mini">The original pitch is preserved at 1.00×. Other speeds change pitch on recorded speech. A device voice must be marked local by the browser.</p>
+<p class="mini">Neural speaking speed adjusts phrasing without changing the voice pitch. A device voice must be marked local by the browser.</p>
 <p id="mobile-notice" class="mini" hidden aria-live="polite"></p><p id="storage" class="mini"></p><div class="progress" hidden id="progress"><div id="progressbar"></div></div></div></details>
 <details class="panel tools"><summary>Pathway &amp; privacy</summary><div class="settings">
 <label>Local delivery overlay<input type="file" id="overlay" accept=".json,application/json"></label>
@@ -66,4 +66,4 @@
 </div></details>
 
 </section><footer>Voice lab <span>·</span> Simulation</footer>
-</main><script type="module" src="app.js?v=27"></script><script type="module" src="studio/boot.js?v=21"></script></body></html>
+</main><script type="module" src="app.js?v=28"></script><script type="module" src="studio/boot.js?v=21"></script></body></html>
