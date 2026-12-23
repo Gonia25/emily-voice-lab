@@ -36,7 +36,7 @@ export class TurnBook {
       context:pick(contexts,x.context),track:pick(tracks,x.track),muted:!!x.muted,userMuted:!!x.userMuted,hidden:!!x.hidden,
       queue:num(x.queue),queueBytes:num(x.queueBytes),pcmBytes:num(x.pcmBytes),generation:num(x.generation),workers:num(x.workers),
       state:pick(states,x.status),fast:!!j?.fast,rate:num(x.rate),inputLive:!!x.inputLive,asrReady:!!x.asrReady,
-      vad:x.vad==='webrtc'?'webrtc':'dsp',runtime:['threaded','single-thread'].includes(x.runtime)?x.runtime:'other'};
+      vad:['silero','webrtc'].includes(x.vad)?x.vad:'dsp',runtime:['threaded','single-thread'].includes(x.runtime)?x.runtime:'other'};
     if(event==='endpoint'){
       e.trailingQuietMs=num(Math.round(j.quiet));e.voicedMs=num(Math.round(j.voicedMs));
       e.accepted=num(j.progress?.acceptedSamples);e.decoded=num(j.progress?.decodedThrough);

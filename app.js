@@ -20,7 +20,7 @@ import {assessOverlap,endpointMs,turnContextPrompt,stablePrefix} from './turn-fl
 import {SpeechGate} from './speech-vad.js?v=25';
 import {IncrementalASR} from './stream-asr.js?v=24';
 import {BrowserSpeech} from './browser-speech.js?v=25';
-import {TurnBook,bounded} from './turn-book.js?v=24';
+import {TurnBook,bounded} from './turn-book.js?v=26';
 import * as voice from './neural-emily.js';
 import {speakHuman,sentencesOf,humanVoiceState,warmHumanVoice,releaseHumanVoice} from './studio/human-voice.js?v=25';
 const $=id=>document.getElementById(id),now=()=>performance.now();
@@ -119,7 +119,8 @@ function controls(){
   const speakCaption=$('speak').nextElementSibling;if(speakCaption)speakCaption.textContent=micMuted?'Unmute':'Mute';
   $('speak').setAttribute?.('aria-pressed',String(micMuted));$('speak').setAttribute?.('aria-label',micMuted?'Unmute microphone':'Mute microphone');
   $('reconnect').hidden=!active||micMuted||(!paused&&(opening||recognizing&&audio.inputReady())&&(streaming.ready||backupState().ready||!!streamPrepare||backupState().loading));$('reconnect').disabled=micMuted||!!opening;
-  for(const id of ['typed','send'])$(id).disabled=!active||busy;
+  // An intentional typed turn can replace an in-flight voice turn; never drop it because the mic briefly detected noise.
+  for(const id of ['typed','send'])$(id).disabled=!active||dialing||testing||!!output?.close;
   for(const id of ['file','restore','model','input-mode','assets','first','prepare','fallback-download','live-voice'])$(id).disabled=active||testing||!!preparing;
   $('overlay').disabled=$('drop-overlay').disabled=active||testing;
   $('review-scenes').hidden=active||testing;
@@ -949,7 +950,7 @@ document.addEventListener?.('visibilitychange',()=>document.hidden?suspend():voi
 window.addEventListener?.('pageshow',resume);
 window.addEventListener?.('pagehide',()=>{suspend();pairAbort?.abort();cloudAbort?.abort();if(['paired','cloud'].includes(engine?.backend)){engine.unload();engine=null;engineId=null}if(mobileSafe){warmGeneration++;modelAbort?.abort();const old=engine;engine=null;engineLoading=null;Promise.resolve(old?.unload?.()).catch(()=>{});streaming.close();resetBackup();voice.releaseVoice();calibration=null}releaseHumanVoice();runtimeMark(null)});
 
-$('form').onsubmit=e=>{e.preventDefault();const v=$('typed').value.trim().slice(0,1500);if(v&&!foreground&&active&&!dialing){$('typed').value='';void submit(v)}};
+$('form').onsubmit=e=>{e.preventDefault();const v=$('typed').value.trim().slice(0,1500);if(!v||!active||dialing||testing||output?.close)return;if(foreground)book.finish(foreground,'replaced');$('typed').value='';void submit(v)};
 $('export').onclick=()=>download({started:new Date(startTime).toISOString(),transcript:history,routeTrace:trace},'emily-private-transcript.json');
 $('diagnostics').onclick=()=>download(book.snapshot(),'emily-timing.json');
 $('forget').onclick=()=>{
