@@ -40,7 +40,7 @@ export class BrowserSpeech {
  completeText(s){
   const parts=[...s.parts.values()];if(!parts.length||parts.some(p=>!p.final))return '';
   const scores=parts.map(p=>p.confidence).filter(n=>n>0&&n<=1);
-  if(scores.length&&scores.reduce((a,b)=>a+b,0)/scores.length<.35)return '';
+  if(scores.length&&scores.reduce((a,b)=>a+b,0)/scores.length<.55)return '';
   return parts.map(p=>p.text).join(' ').trim();
  }
  resolve(s,text=''){clearTimeout(s.timer);this.sessions.delete(s.id);if(this.current===s.id)this.current=null;s.resolve?.(text.trim())}

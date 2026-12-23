@@ -1,6 +1,6 @@
-import { freeGreeting } from "./free-greeting.js?v=21";
+
 const VOICES=new Set(["af_heart","af_bella","bf_emma","bf_isabella"]);
-let worker=null,ready=false,warming=null,busy=false,nextId=0,retryAt=0,lastError='';
+let worker=null,ready=false,warming=null,busy=false,nextId=0,retryAt=0,lastError='',generationJob=null;
 const pending=new Map(),WARM_MS=180000,MAX_CACHE_BYTES=4*1024*1024;
 const memory=new Map();let cacheBytes=0;
 const now=()=>Date.now();
@@ -25,7 +25,16 @@ export function normalizeSpeech(text){
 export function sentencesOf(text){
  const line=normalizeSpeech(text);
  const parts=line.split(/(?<=[.!?])\s+/).map(part=>part.trim()).filter(part=>part.length>1);
- return parts.length?parts:[line].filter(Boolean);
+ if(line==='Hello, this is Emily. How can I help you?')return parts; // same-model cached greeting
+ const grouped=[];
+ for(let i=0;i<parts.length;i++){
+   let phrase=parts[i];
+   // A tiny interjection plays out before the next sentence can render.
+   // Group it with its answer to prevent a false mid-reply pause.
+   if(phrase.length<32&&i+1<parts.length&&phrase.length+parts[i+1].length<145)phrase+=' '+parts[++i];
+   grouped.push(phrase);
+ }
+ return grouped.length?grouped:[line].filter(Boolean);
 }
 export function humanVoiceState(){return {ready,busy,warming:!!warming,retryAt,lastError}}
 function normalizePCM(clip){
@@ -39,7 +48,7 @@ function normalizePCM(clip){
  return {samples,sampleRate,source:"neural"};
 }
 function dispose(reason="Voice worker stopped",cooldown=10000){
- lastError=String(reason||'');const old=worker;worker=null;ready=false;warming=null;busy=false;retryAt=now()+cooldown;
+ lastError=String(reason||'');const old=worker;worker=null;ready=false;warming=null;busy=false;generationJob=null;retryAt=now()+cooldown;
  for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error(reason))}
  pending.clear();old?.terminate();
 }
@@ -47,7 +56,7 @@ export function releaseHumanVoice(){dispose("Voice released",0)}
 function boot(){
  if(worker)return worker;
  if(typeof Worker==="undefined")throw Error("Neural worker unavailable");
- const w=new Worker(new URL("./human-voice-worker.js?v=21",import.meta.url),{type:"module"});
+ const w=new Worker(new URL("./piper-voice-worker.js?v=25",import.meta.url));
  worker=w;
  w.onmessage=({data})=>{
    if(worker!==w)return;
@@ -73,9 +82,9 @@ export function warmHumanVoice(onStatus){
  if(ready){onStatus?.("Human voice ready.");return Promise.resolve(true)}
  if(warming)return warming;
  if(now()<retryAt)return Promise.resolve(false);
- onStatus?.("Human voice loading in background. Device voice remains available.");
+ onStatus?.("Human voice loading in background. ");
  let task;
- try{task=request("prepare",{allowDownload:true},WARM_MS,p=>onStatus?.(p.text||"Loading voice…")).then(()=>{onStatus?.("Human voice ready.");return true}).catch(()=>{onStatus?.("Human voice not ready. Backup voice available.");return false}).finally(()=>{if(warming===task)warming=null});warming=task}
+ try{task=request("prepare",{allowDownload:true},WARM_MS,p=>onStatus?.(p.text||"Loading voice…")).then(()=>{onStatus?.("Human voice ready.");return true}).catch(()=>{onStatus?.("Human voice not ready. Retry preparation if needed.");return false}).finally(()=>{if(warming===task)warming=null});warming=task}
  catch{retryAt=now()+30000;return Promise.resolve(false)}
  return task;
 }
@@ -88,16 +97,16 @@ function abortable(task,signal){
   task.then(x=>{signal.removeEventListener("abort",abort);resolve(x)},e=>{signal.removeEventListener("abort",abort);reject(e)})
  });
 }
-export async function speakHuman(text,voiceId,{signal,timeoutMs=2800,onStatus,allowWarm=true}={}){
+export async function speakHuman(text,voiceId,{signal,timeoutMs=30000,onStatus,allowWarm=true}={}){
  const voice=VOICES.has(voiceId)?voiceId:"af_heart",line=normalizeSpeech(text);
  if(!line)throw Error("Nothing to say");
  if(signal?.aborted)throw new DOMException("Cancelled","AbortError");
  const key=voice+"|"+line;
  if(memory.has(key))return memory.get(key);
- const cached=freeGreeting(line);if(cached&&(!ready||voice==="af_heart")){if(allowWarm)void warmHumanVoice(onStatus);return cached;}
- if(!ready){if(allowWarm)void warmHumanVoice(onStatus);throw Error("Neural voice warming; use audible backup")}
- if(busy)throw Error("Neural voice busy; use audible backup");
+ 
+ if(!ready){if(allowWarm)await abortable(warmHumanVoice(onStatus),signal);if(!ready)throw Error("Natural voice is not ready")}
+ if(generationJob){await abortable(generationJob.catch(()=>null),signal);if(signal?.aborted)throw new DOMException("Cancelled","AbortError");if(!ready)throw Error("Natural voice not ready after interruption")}
  busy=true;
- const job=request("generate",{text:line,voice},Math.max(300,Math.min(6000,timeoutMs))).then(normalizePCM).then(clip=>cache(key,clip)).finally(()=>{busy=false});
+ const job=request("generate",{text:line,voice},Math.max(300,Math.min(45000,timeoutMs))).then(normalizePCM).then(clip=>cache(key,clip)).finally(()=>{if(generationJob===job){generationJob=null;busy=false}});generationJob=job;
  return abortable(job,signal);
 }

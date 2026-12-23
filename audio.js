@@ -144,6 +144,13 @@ export class DuplexGate{
     if(spaced)this.onsetAt=this.votes.find(v=>v.accept)?.at??this.onsetAt;
     this.onset=Math.max(this.onset,intermittentMs);
     this.capturing=true;this.frames=this.pre;this.lengthMs=this.preMs;this.pre=[];this.preMs=0;
+    // With neural speech discrimination, preceding music is not voice.
+    // Keep a generous 420ms lead-in before the first admitted speech,
+    // rather than passing up to 1.24 seconds of pure music to the ASR.
+    if(e?.backend==='silero'&&Number.isFinite(e.neuralProbability)){
+     let trim=Math.max(0,this.lengthMs-this.onset-420);
+     while(this.frames.length>1&&trim>=this.frames[0].length/this.rate*1000){const d=this.frames.shift().length/this.rate*1000;trim-=d;this.lengthMs-=d}
+    }
     // Keep the consonant lead-in but avoid streaming a full second of
     // digital/room silence to the recognizer before each utterance.
     const firstEnergy=this.frames.findIndex(frame=>rms(frame)>Math.max(.003,this.floor*1.35));
@@ -180,7 +187,15 @@ export class DuplexGate{
    return;
   }
   if(this.quiet>=pause||this.noiseMs>=1800){
-   const record={...info,samples:resample16k(join(this.frames),this.rate),heard:true,
+   let frames=this.frames;
+   // Retain a 320ms tail after actual speech. Do not feed long stretches
+   // of continuous piano/music to the whole-utterance verification path.
+   if(e?.backend==='silero'&&Number.isFinite(e.neuralProbability)&&this.quiet>=pause){
+    let trim=this.quiet-320,end=frames.length;
+    while(end>1&&trim>=frames[end-1].length/this.rate*1000){trim-=frames[--end].length/this.rate*1000;}
+    frames=frames.slice(0,end);
+   }
+   const record={...info,samples:resample16k(join(frames),this.rate),heard:true,
     weak:this.cleanMs<160||info.echoLikely||(this.cleanMs<360&&this.periodicMs>220),reason:this.quiet>=pause?'pause':'interference',
     speechProbability:this.averageSpeech/Math.max(1,this.speechCount)};
    this.reset();this.onRecord(record);

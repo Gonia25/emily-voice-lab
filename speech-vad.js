@@ -1,3 +1,4 @@
+import {NeuralSpeechGate} from './neural-vad.js?v=25';
 // WebRTC/libfvad: 15KB local WASM, MIT/BSD license notices in vad-assets.
 // Fallback uses voiced-band energy, stationarity and spectral-shape statistics.
 const RATE=16000,N=320,clamp=x=>Math.max(0,Math.min(1,x));
@@ -32,12 +33,13 @@ async function getWasm(){
  return sharedWasm
 }
 export class SpeechGate{
- constructor({wasm=null,onHealth=()=>{}}={}){
-  this.onHealth=onHealth;this.handle=null;this.mode=2;this.generation=0;this.reset();
+ constructor({wasm=null,onHealth=()=>{},neural=true}={}){
+  this.onHealth=onHealth;this.handle=null;this.mode=2;this.generation=0;this.neural=neural?new NeuralSpeechGate({onHealth}):null;this.reset();
   if(wasm)this._install(wasm);
  }
- get backend(){return this.handle?'webrtc':'dsp'}
+ get backend(){return this.neural?.ready?'silero':this.handle?'webrtc':'dsp'}
  async prepare(){
+  void this.neural?.prepare();
   const generation=this.generation;
   for(let i=0;i<2;i++){
    try{
@@ -70,6 +72,7 @@ export class SpeechGate{
   }catch(e){this._release();this.onHealth({kind:'vad',backend:'dsp',reason:String(e.message||e)})}
  }
  reset(){
+  this.neural?.reset();
   this.floor=.003;this.tail=new Float32Array();this.prev=null;this.env=0;this.tonalMs=0;
   this.recent=[];this.patterns=[];this.repeatingMs=0;this.broadMs=0;
   if(this.deferred)this._install(this.deferred);
@@ -77,19 +80,19 @@ export class SpeechGate{
   catch(e){this._release();this.onHealth({kind:'vad',backend:'dsp',reason:e.message})}
   this.last={voiced:false,speechProbability:0,backend:this.backend};
  }
- close(){this.generation++;this.deferred=null;this._release();this.reset()}
+ close(){this.generation++;this.deferred=null;this._release();this.neural?.close();this.reset()}
  classify(data,rate=RATE,phase="listen",outLevel=0){
   if(!data?.length)return this.last;
   const a=resample(data,rate),all=new Float32Array(this.tail.length+a.length);all.set(this.tail);all.set(a,this.tail.length);
   let i=0,count=0,probability=0,voiced=false;const playing=phase==="speaker";
   for(;i+N<=all.length;i+=N){const frame=all.subarray(i,i+N),r=this._frame(frame,playing,outLevel);probability+=r.speechProbability;voiced||=r.voiced;count++}
   this.tail=all.slice(i);
-  if(count)this.last={...this.last,voiced,speechProbability:probability/count,backend:this.handle?"webrtc":"dsp"};
+  if(count)this.last={...this.last,voiced,speechProbability:probability/count,backend:this.backend};
   return this.last
  }
  push(data,rate=RATE,phase="listen",outLevel=0){return this.classify(data,rate,phase,outLevel)}
  _frame(frame,playing,outLevel){
-  const level=rms(frame),s=spectral(frame);let flux=1;
+  const level=rms(frame),s=spectral(frame),neural=this.neural?.push(frame);let flux=1;
   if(this.prev){flux=0;for(let k=0;k<s.bands.length;k++)flux+=Math.abs(s.bands[k]-this.prev[k]);flux*=.5}
   this.prev=s.bands;const envChange=Math.abs(level-this.env)/Math.max(level,this.env,.004);this.env=this.env*.8+level*.2;
   // Continuous motor hum, mains buzz and beeps have little spectral or
@@ -131,17 +134,33 @@ export class SpeechGate{
    hit=s.low<.78&&s.peak<.82&&s.voiceBand>.12&&s.zcr>.012&&s.zcr<.52&&(flux>.045||envChange>.12)?1:0
   }
   const min=Math.max(playing?.008:.0045,this.floor*(playing?2.3:1.75));
-  const strongTone=(tone&&(s.low>.89||this.tonalMs>=80))||this.tonalMs>=180&&flux<.23||
+  let strongTone=(tone&&(s.low>.89||this.tonalMs>=80))||this.tonalMs>=180&&flux<.23||
    s.low>.94&&flux<.16||this.repeatingMs>=100||this.broadMs>=100;
   const echoRisk=playing&&outLevel>.012&&level<Math.max(.011,outLevel*.13)&&flux<.055;
-  const valid=hit&&level>=min&&!strongTone&&!echoRisk;
+  // The neural score distinguishes actual voice from instrumental music.
+  // A strong speech score also rescues vowels or quiet consonants misclassified
+  // by a tonal filter. Never override known playback echo.
+  let valid=hit&&level>=min&&!strongTone&&!echoRisk;
+  // Initial recurrent state has no context yet; hold detection briefly
+  // while raw audio still stays in the gate pre-buffer.
+  if(this.neural?.awaitingInitial){valid=false;strongTone=true;}
+  if(Number.isFinite(neural)){
+   if(neural<.30){valid=false;strongTone=true;}
+   else if(neural>=(playing?.71:.55)&&level>=Math.max(.0023,min*.50)&&!echoRisk){valid=true;strongTone=false;}
+   else if(neural<.44){valid=false;}
+  }
   this.recent.push(valid?1:0);if(this.recent.length>5)this.recent.shift();
   const votes=this.recent.reduce((a,b)=>a+b,0)/this.recent.length;
   let p=valid?(.58+.42*votes):(.14*votes);
   if(strongTone||echoRisk)p*=.25;
+  if(Number.isFinite(neural)&&!strongTone&&!echoRisk){
+   // Preserve the existing score scale/thresholds for DuplexGate.
+   if(neural>=.55&&valid)p=Math.max(p,neural);
+   else if(neural<.44)p=Math.min(p,.25);
+  }
   if(!valid&&!playing){this.floor=Math.max(.0015,Math.min(.018,this.floor*.975+Math.min(level,.018)*.025))}
   if(this.deferred&&!this.recent.some(Boolean))this._install(this.deferred);
-  this.last={strongTone,echoRisk,repeats,broad:this.broadMs>=80,voiced:p>=.57,speechProbability:clamp(p),backend:this.handle?"webrtc":"dsp",level,flux,tonalMs:this.tonalMs};
+  this.last={strongTone,echoRisk,repeats,broad:this.broadMs>=80&&!(Number.isFinite(neural)&&neural>=.55),voiced:p>=.57,speechProbability:clamp(p),backend:this.backend,level,flux,tonalMs:this.tonalMs,neuralProbability:Number.isFinite(neural)?neural:null};
   return this.last
  }
 }

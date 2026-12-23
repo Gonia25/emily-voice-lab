@@ -87,7 +87,7 @@ https://github.com/microsoft/onnxruntime
 https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX
 https://huggingface.co/Xenova/whisper-tiny.en
 
-Where the optional meSpeak diagnostic build is included, see voice-license.txt
+The former meSpeak diagnostic build was removed in v25; its historical notices are in voice-license.txt
 for the exact package source. The upstream meSpeak package identifies GNU GPL
 without a version in its package metadata. Reference copies of versions 2 and
 3 appear in model-licenses/GPL-2.txt and model-licenses/GPL-3.txt. Preserve
@@ -125,3 +125,14 @@ Compact WASM path: wllama and its Safari compatibility build v4.1.0, MIT license
 Liquid AI LFM2.5-350M and LFM2.5-1.2B-Instruct official QAD Q4_0 weights are fetched directly from publicly published immutable model revisions; no user speech or transcript goes to the weight publisher. Models are licensed by Liquid AI; see https://huggingface.co/LiquidAI/LFM2.5-350M-GGUF and https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF. Intended for personal local practice. SHA256 350M: 3d10b6ab8fc91a919534b9558e266255aca0bbc7f6d015963599aa9e74e05b1d; 1.2B: bb741ebb106d543e9de114b843a3d3d73d51c74b5801e69da2abde821a0cb3e1 (publisher artifact metadata).
 
 Optional cloud trial: Kilo Gateway NVIDIA Nemotron Lightning free model. Disabled until consent and a successful probe; no API key, paid route, or automatic alternate service. Provider may log or use fictional text as described in https://kilo.ai/docs/gateway/models-and-providers and https://kilo.ai/privacy. No authored JSON, original assistant script, or whole transcript sent. No real personal or confidential details should be used in that mode. Rate limits apply; local modes do not have a vendor turn quota.
+
+Natural voice (v25): Piper VITS en_US-lessac-medium, 22,050 Hz.
+Model: https://huggingface.co/rhasspy/piper-voices/tree/375a0fe641dea077c2a47b4e9a056d6da521eed3/en/en_US/lessac/medium
+The model repository declares MIT; the Lessac Blizzard 2013 dataset has research-only terms:
+https://www.cstr.ed.ac.uk/projects/blizzard/2013/lessac_blizzard2013/license.html
+This voice is used for the owner's personal conversational practice and technical evaluation, not dealership production calls. Model files are fetched directly from the upstream publisher and SHA-256 verified locally.
+ONNX Runtime Web (Microsoft, MIT) and piper-phonemize (Michael Hansen, MIT; eSpeak NG dependency GPL-3.0) run in a local browser worker. eSpeak NG is used only for pronunciation tokens, not audible synthesis.
+Runtime source: https://github.com/microsoft/onnxruntime/tree/v1.17.3
+Pronunciation source: https://github.com/rhasspy/piper-phonemize and https://github.com/espeak-ng/espeak-ng
+Pinned browser runtime assets: https://github.com/piper-tts/piper-tts.github.io/tree/533f940c86e353b5504d34d62ab5107894271d3b/vendor
+All conversation text and PCM for speech output stay in the local browser; only static runtime/model assets are downloaded. No hosted speech generation.
