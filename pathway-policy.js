@@ -36,6 +36,11 @@ const bought=t=>!/\b(?:quote|offer|estimate|appointment|test drive|loan|approval
   (/^(?:yes|yeah|yep|(?:i |we )?(?:already )?(?:bought|purchased|leased)(?: one| it)?)[.! ]*$/.test(t)||
    /\b(?:bought|purchased|leased|picked up|drove home|went (?:with|for)|got|already (?:have|got|found)|found)\b/.test(t)&&
    (vehicleObject.test(t)||/\b(?:one|it|the right one)\b/.test(t)))
+const callbackWhen=/\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|tonight|next week|later today|\d{1,2}(?::\d{2})?\s*(?:am|pm)|at \d{1,2}\b)/
+const yesToBadTime=/\b(?:yes|yeah|yep|sure|works|that works|call me|better time)\b/
+const wantsOut=t=>!available(t)&&!/\b(?:not a bad time|not busy|no longer busy|can talk now|good time)\b/.test(t)&&(
+  /\b(?:bad time|not a good time|can'?t (?:talk|speak)|cannot talk|call (?:me )?(?:back|later)|not right now|maybe later|in a meeting|tied up|have to go|gotta go|talk later|another time)\b/.test(t)
+  ||/\bi(?:'m| am) busy\b/.test(t))
 const reasons=[
   [47,/\b(?:budget|costs?|price|expensiv\w*|payments?|money|afford\w*|interest rate|financ\w*|monthly amount|too much|out of my range)\b/],
   [52,/\b(?:timing|later|not now|wait\w*|months?|not ready|time isn'?t right|other priorities|too soon|bad time)\b/],
@@ -72,6 +77,7 @@ export function decide(g,node,utterance,practice={}) {
   if(i===0) {
     if(busy(t)&&(!/\b(?:go ahead|can talk now)\b/.test(t)||/\b(?:in an? hour|tomorrow|later)\b/.test(t)))return commit(44)
     if(busy(t))return stay("Conflicting availability")
+    if(callbackWhen.test(t)&&yesToBadTime.test(t)&&!available(t))return commit(44,"Offered a callback time")
     if(isQuestion(t)&&!available(t)&&!positive(t))return stay("Opening question")
     return commit(43)
   }
@@ -122,6 +128,11 @@ export function decide(g,node,utterance,practice={}) {
   if(i>=14&&i<=23&&ev.refused)return stay("Collection declined","$permission")
   if(i===52&&busy(t)&&/\btalk\b/.test(t))return stay("Conversation no longer available","$stop",{stop:true})
   if(stockPressure(t)&&practice.inventoryUsed&&(i<35||i>40))return stay("Inventory already visited","$inventory")
+  // A clear "I can't talk" leaves the sales script from any step, not only the greeting.
+  if(i!==0&&i!==44&&wantsOut(t)){
+    const target=g.nodes[44]
+    if(target)return {selected:{node:target,key:"out",why:"Caller cannot talk now",confidence:"exact"},exact:true}
+  }
   // Only these reviewed response edges are unconditional. New edges never inherit this policy.
   if([1,2,3,4,5,6,7,8,9,10,11,12,14,18,19,20,21,22,24,26,28,29,30,31,35,36,37,38,39,45,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61].includes(i))
     return commit(menu[0].node.index)

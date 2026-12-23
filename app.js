@@ -1,6 +1,6 @@
 import {conditionNeural} from './acoustic/safety.mjs';
 import * as score from './lib/live.mjs';
-import {goalTurn} from './goal-turn.js?v=14';
+import {goalTurn} from './goal-turn.js?v=15';
 import {connectPair} from './pair-engine.js';
 import {connectCloud} from './cloud-engine.js';
 const objectiveTrial=true;
@@ -47,7 +47,7 @@ function creativeUI(){
   if(objectiveTrial){
     const label=!v?'Exact pathway':v<40?'Goal wording':v<75?'Respond and return':'Explore the concern';
     $('creativity').setAttribute?.('aria-valuetext',v+'% · '+label);
-    $('creativity-status').textContent=label+' · '+(!v?'AI off':engine?.ready?'Model ready':engineLoading?'Loading · adaptive pathway active':'AI not ready · adaptive pathway active')+'. New wording uses local device speech or local backup when no recording exists.';
+    $('creativity-status').textContent=label+' · '+(!v?'AI off':engine?.ready?'Model ready':engineLoading||preparing?'Loading · recorded lines until it finishes':'Recorded lines until you prepare this model in Settings.')+'.';
     return
   }
   $('creativity-status').textContent=!v?'Exact pathway wording · no AI composition.':$('model').value==='script'?(mobileSafe?'Stable recorded mode · optional Mobile Lite AI in Practice settings.':'Select a local AI engine in Practice settings to use this dial.'):engine?.ready?'Local AI ready · '+(v<35?'subtle rephrasing':v<75?'flexible conversational wording':'maximum natural variation')+'. Protected lines stay fixed.':engineLoading?'Local AI preparing · scripted replies until ready.':mobileSafe?'Mobile safe call: recorded wording until you prepare the optional 137 MB Lite AI.':'Prepare the selected free local AI model. Scripted replies until ready.';
@@ -71,10 +71,11 @@ function state(){
 }
 function controls(){
   const busy=!!foreground||testing||dialing;$('forget').disabled=active||testing;
-  $('call').disabled=!graph||active||busy||mobileSafe&&!!preparing;
+  $('call').disabled=!graph||active||busy;
   $('end').disabled=!active&&!testing;
   $('replay').disabled=!lastEmily||busy||!active;
-  $('speak').disabled=!active;$('speak').textContent='Mute';
+  $('speak').disabled=!active;$('speak').textContent=micMuted?'Unmute':'Mute';
+  const speakCaption=$('speak').nextElementSibling;if(speakCaption)speakCaption.textContent=micMuted?'Unmute':'Mute';
   $('speak').setAttribute?.('aria-pressed',String(micMuted));$('speak').setAttribute?.('aria-label',micMuted?'Unmute microphone':'Mute microphone');
   $('reconnect').hidden=!active||micMuted||(!paused&&(opening||recognizing&&audio.inputReady())&&(streaming.ready||backupState().ready||!!streamPrepare||backupState().loading));$('reconnect').disabled=micMuted||!!opening;
   for(const id of ['typed','send'])$(id).disabled=!active||busy;
@@ -89,9 +90,8 @@ function controls(){
   for(const id of ['cloud-consent','cloud-connect']){const el=$(id);if(el)el.disabled=active||testing||cloudConnecting;}
   const tryCloud=$('try-cloud');if(tryCloud)tryCloud.hidden=active||!!preparing||!!engine?.ready||hosted($('model').value);
 
-  const waitAI=compact($('model').value)&&creativity()>0&&!engine?.ready&&!active;
-  const callLabel=$('call').querySelector?.('span');if(callLabel)callLabel.textContent=hosted($('model').value)&&!engine?.ready&&!active?'Enable hosted AI':waitAI?(preparing?'Preparing AI…':engineError?'Retry AI':'Prepare AI'):'Start call';
-  const without=$('without-ai');if(without){without.hidden=!waitAI||!!preparing;without.disabled=!!preparing||active}
+  const callLabel=$('call').querySelector?.('span');if(callLabel)callLabel.textContent=hosted($('model').value)&&!engine?.ready&&!active?'Enable hosted AI':'Start call';
+  const without=$('without-ai');if(without){without.hidden=true;without.disabled=true}
 
   if(mobileSafe){$('live-voice').disabled=true;$('fallback-download').disabled=true}
   $('export').disabled=!history.length;
@@ -100,7 +100,7 @@ function controls(){
   for(const id of ['mic-test','audio-test','sample-test'])$(id).disabled=active||busy;
   $('engine-state').textContent=$('model').value==='script'?'Adaptive pathway · no language model':engine?.ready?(engine.backend==='cloud'?'Free hosted AI · ':'Local AI · ')+(engine.modelId||engine.backend):engineLoading?'Preparing local AI · pathway ready':engine?.busy?'Local AI working':engineError||engine?.retired?'AI unavailable · pathway ready':engine?.recovering?'Restoring AI · pathway ready':'Pathway ready · AI on standby';
   creativeUI();
-  $('call-engine').textContent=creativity()===0?'Exact pathway':engine?.ready?'AI ready · '+({'cpu3':'Qwen3 0.6B CPU','cpu':'Qwen2.5 0.5B CPU','mobile':'SmolLM2 135M','gguf350':'Liquid 350M','gguf1200':'Liquid 1.2B','kilo-lightning':'Nemotron Lightning (free hosted)'}[engine.modelId]||engine.modelId||engine.backend):engineLoading||preparing&&compact($('model').value)?'Preparing AI…':compact($('model').value)?engineError?'AI could not start · retry':'AI selected · tap Prepare AI':hosted($('model').value)?'Free hosted AI · connect first':'Adaptive pathway · no AI model ready';
+  $('call-engine').textContent=creativity()===0?'Exact pathway':engine?.ready?'AI ready · '+({'cpu3':'Qwen3 0.6B CPU','cpu':'Qwen2.5 0.5B CPU','mobile':'SmolLM2 135M','gguf350':'Liquid 350M','gguf1200':'Liquid 1.2B','kilo-lightning':'Nemotron Lightning (free hosted)'}[engine.modelId]||engine.modelId||engine.backend):engineLoading||preparing&&compact($('model').value)?'Preparing AI · recorded lines until it is ready':compact($('model').value)?engineError?'AI could not start · recorded lines still work':'Recorded lines · prepare AI in Settings to reword':hosted($('model').value)?'Free hosted AI · connect first':'Adaptive pathway · recorded lines';
   const b=backupState();
   $('asr-state').textContent=streaming.ready?'REALTIME SPEECH READY':b.ready?'WHISPER READY · LOCAL BACKUP':streamPrepare?'Preparing speech '+progressLabel:b.loading?'Preparing local backup':streamError?'Speech unavailable · retry or type':'Speech on standby';
   $('voice-state').textContent=$('output-mode').value==='neural'?(calibration&&voice.isNeuralVoiceReady()&&!fastMode()&&calibration.ms<=1250?'Emily · clips + measured synthesis':'Emily · recorded lines'):$('output-mode').value==='native'?'Local device speech':'Diagnostic voice';
@@ -120,7 +120,9 @@ function ready(note){
   phase();controls();
   if(!active||output||foreground||dialing)return;
   if(micMuted)return status('Microphone muted','Your replies stay private until you unmute. You can type at any time.');
-  if(paused||document.hidden)return status('Audio paused',note||'Tap Resume audio or type your reply.');
+  if(document.hidden)return status('Audio paused',note||'Tap Resume audio or type your reply.');
+  if(!audio.stream&&(paused||!inputLive()))return status('Type to answer','Microphone is off. Allow it and tap Resume audio, or keep typing.');
+  if(paused)return status('Audio paused',note||'Tap Resume audio or type your reply.');
   if(!inputLive())return status('Connecting microphone…',note||'Allow microphone access or type your reply.');
   if(!streaming.ready&&!backupState().ready)return status(streamPrepare||backupState().loading?'Speech is preparing…':'Speech unavailable',note||'You can type while speech prepares. Use Resume audio to retry.');
   status('Listening…',note||'Speak naturally. You can interrupt Emily or mute at any time.');
@@ -668,9 +670,8 @@ function finishDial(session){
   const j=make('greeting');$('call-words').textContent='Greeting';$('call-voice').textContent='';deliver(j,scriptedText(node,vars));
 }
 function begin(){
-  if(!graph||active||testing||preparing&&mobileSafe)return;
+  if(!graph||active||testing)return;
   if(hosted($('model').value)&&!engine?.ready){showCloud();return}
-  if(compact($('model').value)&&creativity()>0&&!engine?.ready){$('prepare').onclick();return}
   if(testingMic){audio.stop(false,false);testingMic=false;$('mic-test').textContent='Test microphone'}
   runtimeMark('call:'+($('model').value||'script'));
   book.begin();speechRepairs=0;dialogueRev=0;active=true;paused=false;micMuted=false;recognizing=false;opening=null;
