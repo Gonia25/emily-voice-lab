@@ -1,6 +1,6 @@
 import {conditionNeural} from './acoustic/safety.mjs';
 import * as score from './lib/live.mjs';
-import {goalTurn} from './goal-turn.js?v=19';
+import {goalTurn} from './goal-turn.js?v=20';
 import {connectPair} from './pair-engine.js';
 import {connectCloud} from './cloud-engine.js';
 import {emilyReply} from './studio/talk.js';
@@ -278,7 +278,7 @@ function livePartial(text,meta){
     const forced=window.EmilyStudio?.forceInterrupt?.(text)===true
     if((forced||overlap(j,text,true)==='yield')&&!output.close){
       j.barge=true;output.barged=true;stopOutput();status('Listening…','Go ahead. I heard you interrupt.');
-    }else if(j.stable&&j.voicedMs>350&&!j.echoLikely&&$('duck').checked)audio.duck?.(true);
+    }else if(j.stable&&j.voicedMs>350&&!j.echoLikely&&$('duck').checked&&!freeTalk)audio.duck?.(true);
   }
 }
 function endSegment(record){
@@ -313,6 +313,7 @@ function endSegment(record){
 }
 async function handleRecording(j){
   if(!alive(j))return;
+  if(freeTalk&&output&&j.overlap&&!j.barge)return book.finish(j,'echo');
   foreground=j;phase();controls();
   if(!output)status('Recognizing your words…','Finishing this turn.');
   try{
@@ -550,18 +551,33 @@ function device(j,opts={}){
 }
 async function speakFree(j){
   const isCurrent=()=>alive(j)&&output===j;
-  const signal=j.abort?.signal;
+  book.phase(j,'prepare',30000,'noStart','generated');
+  status('Emily speaking…','Getting the voice out.');
   try{
-    const {speakHuman}=await import('./studio/human-voice.js');
-    const clip=await speakHuman(j.line,$('human-voice')?.value||'af_heart',{signal,onStatus:t=>detail(t)});
-    if(!isCurrent())return;
-    j.via='human';j.scheduled=true;j.duration=1000*clip.samples.length/clip.sampleRate;phase();
-    detail('Neural voice');
-    const started=await audio.play(clip.samples,clip.sampleRate,()=>completed(j),1,{isCurrent,onFirstOutput:({at})=>audible(j,at)});
-    if(started===false&&isCurrent())book.finish(j,'unavailable');
+    await audio.unlock();
+    const {speakHuman,sentencesOf}=await import('./studio/human-voice.js');
+    const parts=sentencesOf(j.line);
+    let upcoming=speakHuman(parts[0],$('human-voice')?.value||'af_heart');
+    for(let i=0;i<parts.length;i++){
+      const clip=await upcoming;
+      if(!isCurrent())return;
+      if(i+1<parts.length)upcoming=speakHuman(parts[i+1],$('human-voice')?.value||'af_heart');
+      const samples=clip.samples instanceof Float32Array?clip.samples:Float32Array.from(clip.samples);
+      j.via='human';j.scheduled=true;j.duration=(j.duration||0)+1000*samples.length/(clip.sampleRate||24000);
+      book.phase(j,'scheduled',Math.max(8000,j.duration+4000),'noSignal','generated');
+      audio.duck?.(false);
+      const played=await new Promise(resolve=>{
+        let settled=false;
+        const finish=value=>{if(!settled){settled=true;clearTimeout(timer);resolve(value)}};
+        const timer=setTimeout(()=>finish(false), Math.ceil(1000*samples.length/(clip.sampleRate||24000))+900);
+        audio.play(samples,clip.sampleRate||24000,()=>finish(true),1,{isCurrent,onFirstOutput:({at})=>audible(j,at)}).then(ok=>{if(!ok)finish(false)}).catch(()=>finish(false));
+      });
+      if(!played||!isCurrent()){if(isCurrent())book.finish(j,'unavailable');return}
+    }
+    if(isCurrent())completed(j);
   }catch{
     if(!isCurrent())return;
-    detail('Neural voice unavailable. Using the best voice on this device.');
+    detail('Neural voice missed. Trying the device voice.');
     device(j,{allowRemote:true,noRobot:true});
   }
 }
@@ -634,7 +650,7 @@ async function submit(utterance,j){
   if(!alive(j))return;
   if(output&&j.overlap&&output===j.speaker)output.barged=true;
   stopOutput();foreground=j;phase();
-  book.phase(j,'route',Math.max(1,j.replyBy-now()-400),'noRoute');
+  book.phase(j,'route',freeTalk?22000:Math.max(1,j.replyBy-now()-400),'noRoute');
   bubble('user',utterance);status('Emily thinking…','Choosing a response within the pathway.');controls();
   if(freeTalk){
     status('Emily thinking…','Answering you. No script.');
