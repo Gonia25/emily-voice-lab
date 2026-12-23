@@ -2,7 +2,7 @@ var h={NONE:0,UNKNOWN:-1,INVALID_HANDLE:-2,INVALID_ARGUMENT:-3,BUSY:-4};class p 
 // Emily's pinned TinyStreaming model loader and bounded stream protocol.
 // The MIT-licensed Helix/Moonshine library above remains unchanged.
 ;(()=>{
- const scope=globalThis,assets=[
+ const scope=globalThis,legacyAssets=[
  [
   "adapter.ort",
   1319664,
@@ -39,15 +39,41 @@ var h={NONE:0,UNKNOWN:-1,INVALID_HANDLE:-2,INVALID_ARGUMENT:-3,BUSY:-4};class p 
   "6884b35fd6377d4c4d32336a0bc152f36b64d1e45b6503683cdc238250a8472d"
  ]
 ];
- const base='https://download.moonshine.ai/model/tiny-streaming-en/quantized_26_07_30/';
+ const legacyBase='https://download.moonshine.ai/model/tiny-streaming-en/quantized_26_07_30/';
+ // November per-channel quantization, downloaded from the official immutable release.
+ // All eight files SHA-256 pinned; this split frontend works in the bundled August WASM.
+ const tinyBase='https://download.moonshine.ai/model/tiny-streaming-en/quantized_26_11_02/';
+ const tinyAssets=[['adapter.ort',1319616,'c5f9f7cc98c27a965d8e200816f7e5c07b892712bb30cf07444bbde4ffd38199'],
+  ['cross_kv.ort',1287504,'5f68900da4ea20f40fbe67bbec36399f0d47faedbd7198b29abd9dc5f472ef9f'],
+  ['decoder_kv.ort',32748720,'6564f2c9a19de44195a53e336e07d05108f14babab57105d623bb68b79572d75'],
+  ['encoder.ort',7675392,'617e403b2aae48f2474e0b148bf835deb9510bc8692efeabfe27203959a3256e'],
+  ['frontend.model.ort',23392,'5662679f0e5758646d8eade3bc4b5d9ebda875feb6e696c0cc5f1a08fea2219e'],
+  ['frontend.weights.ort',2093416,'55c91d7efab9f7506d7d753131cba72145ff016be3447319fe414a31e13f25b4'],
+  ['streaming_config.json',509,'74fe5ddebd63b17caf59e8a3b18c17547ff7bce1642050edbb1c3962674f8950'],
+  ['tokenizer.bin',249974,'6884b35fd6377d4c4d32336a0bc152f36b64d1e45b6503683cdc238250a8472d']];
+ // Exact size and CRC32C manifest embedded in the bundled August WASM SDK.
+ const smallBase='https://download.moonshine.ai/model/small-streaming-en/quantized_26_08_21/';
+ const smallAssets=[
+  ['adapter.ort',2870368,'XlWjTg=='],['cross_kv.ort',5356536,'5ySK8g=='],
+  ['decoder_kv.ort',81878600,'Rn/VUA=='],['encoder.ort',44148576,'41D2jQ=='],
+  ['frontend.model.ort',26944,'WW2/2g=='],['frontend.weights.ort',7769464,'9pROuQ=='],
+  ['streaming_config.json',512,'dPbFiw=='],['tokenizer.bin',249974,'B7s10Q==']
+ ];
+ const crcTable=Uint32Array.from({length:256},(_,i)=>{let c=i;for(let k=0;k<8;k++)c=(c>>>1)^((c&1)?0x82f63b78:0);return c>>>0});
+ function crc32c(bytes){let c=0xffffffff;for(let k=0;k<bytes.length;k++)c=crcTable[(c^bytes[k])&255]^(c>>>8);return (c^0xffffffff)>>>0}
+ function crcExpected(value){const x=atob(value);return ((x.charCodeAt(0)<<24)|(x.charCodeAt(1)<<16)|(x.charCodeAt(2)<<8)|x.charCodeAt(3))>>>0}
+ const models={'tiny-legacy':{assets:legacyAssets,base:legacyBase,arch:i.TinyStreaming},tiny:{assets:tinyAssets,base:tinyBase,arch:i.TinyStreaming},small:{assets:smallAssets,base:smallBase,arch:i.SmallStreaming,crc:true}};
  const streams=new Map(),interval=.35;
  let network=null,runtime=null,sequence=Promise.resolve();
- async function valid(bytes,length,digest){
+ async function valid(bytes,length,digest,useCRC){
   if(bytes.byteLength!==length)return false;
+  if(useCRC)return crc32c(bytes)===crcExpected(digest);
   const sum=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
   return Array.from(sum,x=>x.toString(16).padStart(2,'0')).join('')===digest;
  }
- async function loadWeights(download){
+ async function loadWeights(download,model){
+  const {assets,base,crc}=models[model];
+  const total=assets.reduce((n,x)=>n+x[1],0);
   const files=new Map();let completed=0,cache;
   try{cache=await scope.caches?.open('moonshine-models-v1')}catch{}
   for(const [name,length,digest] of assets){
@@ -56,20 +82,20 @@ var h={NONE:0,UNKNOWN:-1,INVALID_HANDLE:-2,INVALID_ARGUMENT:-3,BUSY:-4};class p 
    function progress(count,phase){
     if(count!==length&&count>0&&count-last<262144)return;
     last=count;
-    scope.postMessage({type:'progress',phase,name,fraction:(completed+count)/51441771});
+    scope.postMessage({type:'progress',phase,name,model,fraction:(completed+count)/total});
    }
    try{
     const hit=await cache?.match(url);
     if(hit){
      const candidate=new Uint8Array(await hit.arrayBuffer());
-     if(await valid(candidate,length,digest))bytes=candidate;
+     if(await valid(candidate,length,digest,crc))bytes=candidate;
      else await cache?.delete(url);
     }
    }catch{}
    if(bytes)progress(length,'cache');
    else{
     if(!download)throw Error('Missing local speech model file. Enable downloads to prepare speech.');
-    const response=await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer'});
+    const response=await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer',signal:typeof AbortSignal.timeout==='function'?AbortSignal.timeout(90000):undefined});
     if(!response.ok)throw Error('Speech file '+name+' returned '+response.status);
     const reader=response.body?.getReader();
     if(reader){
@@ -82,7 +108,7 @@ var h={NONE:0,UNKNOWN:-1,INVALID_HANDLE:-2,INVALID_ARGUMENT:-3,BUSY:-4};class p 
      }
      if(off!==length)throw Error('Incomplete file '+name);
     }else bytes=new Uint8Array(await response.arrayBuffer());
-    if(!await valid(bytes,length,digest))throw Error('Invalid speech model '+name);
+    if(!await valid(bytes,length,digest,crc))throw Error('Invalid speech model '+name);
     progress(length,'verified');
     if(cache)try{
      // Cache only verified assets. Never a microphone buffer.
@@ -100,10 +126,27 @@ var h={NONE:0,UNKNOWN:-1,INVALID_HANDLE:-2,INVALID_ARGUMENT:-3,BUSY:-4};class p 
    const loader=await import('./'+runtime+'/moonshine.mjs');
    const url=new URL('./'+runtime+'/moonshine.wasm',import.meta.url).href;
    await S({factory:loader.default,locateFile:()=>url});
-   const files=await loadWeights(msg.allowDownload!==false).catch(e=>{e.asset=true;throw e});
-   scope.postMessage({type:'progress',phase:'initializing',fraction:1});
-   network=await f.load({files,modelArch:i.TinyStreaming,
-    options:{return_audio_data:'false',transcription_interval:String(interval)}});
+   const requested=msg.model==='small'?'small':'tiny';
+   let model=requested,fallbackReason=null;
+   // Only one model owns the runtime; never retain concurrent heavy model instances.
+   for(const serial of [...streams.keys()])release(serial);
+   try{network?.close()}catch{}network=null;
+   async function loadModel(choice){
+    const files=await loadWeights(msg.allowDownload!==false,choice).catch(e=>{e.asset=true;throw e});
+    scope.postMessage({type:'progress',phase:'initializing',fraction:1,model:choice});
+    return f.load({files,modelArch:models[choice].arch,
+      options:{return_audio_data:'false',transcription_interval:String(interval)}});
+   }
+   const choices=requested==='small'?['small','tiny','tiny-legacy']:['tiny','tiny-legacy'];
+   for(const choice of choices){
+    model=choice;
+    try{network=await loadModel(choice);break}
+    catch(e){
+     if(choice===choices[choices.length-1])throw e;
+     fallbackReason=(fallbackReason?fallbackReason+'; ':'')+choice+': '+String(e.message||e);
+     scope.postMessage({type:'progress',phase:'fallback',fraction:0,model:choices[choices.indexOf(choice)+1],reason:fallbackReason});
+    }
+   }
    // Compile the actual streaming inference path before indicating ready,
    // so the first live sentence doesn't shoulder model cold-start cost.
    try{
@@ -120,7 +163,7 @@ var h={NONE:0,UNKNOWN:-1,INVALID_HANDLE:-2,INVALID_ARGUMENT:-3,BUSY:-4};class p 
      }
     }
    }catch{}
-   scope.postMessage({type:'loaded',runtime,receipts:true});
+   scope.postMessage({type:'loaded',runtime,receipts:true,model,requestedModel:requested,fallbackReason,supportedModels:['tiny','small']});
   }catch(e){scope.postMessage({type:'failed',message:String(e.message||e),retry:runtime==='threaded'&&!e.asset})}
  }
  function release(serial){
@@ -136,7 +179,8 @@ var h={NONE:0,UNKNOWN:-1,INVALID_HANDLE:-2,INVALID_ARGUMENT:-3,BUSY:-4};class p 
    if(type==='batch'){
     if(!network||!msg.samples?.length){post('batch-error',{message:'Speech model unavailable'});return}
     try{const result=network.transcribe(msg.samples,{sampleRate:16000});
-      post('batch-final',{text:(result?.lines||[]).map(line=>line.text).join(' ').trim()});
+      const lines=result?.lines||[],scores=lines.flatMap(line=>(line.words||[]).map(w=>Number(w.confidence))).filter(x=>Number.isFinite(x)&&x>0&&x<=1);
+      post('batch-final',{text:lines.map(line=>line.text).join(' ').trim(),confidence:scores.length?scores.reduce((a,b)=>a+b,0)/scores.length:null});
     }catch(e){post('batch-error',{message:String(e.message||e)})}
     return;
    }

@@ -18,3 +18,7 @@ body.face.script-mode .human-voice{display:none}
 
 .call-choice .voice-prep{flex-basis:auto;min-width:0;margin:0 auto;border:0;background:transparent;color:#aab8c7;font-size:12px;padding:2px 6px;min-height:26px;box-shadow:none}
 body.face.script-mode #prepare-human-voice{display:none!important}
+
+.recognition-state{flex-basis:100%;margin:1px 0;color:#aab8c7;font-size:12px;text-align:center}
+#enable-mic{flex-basis:100%;min-height:44px}
+#mic-preflight-state{flex-basis:100%;margin:2px 0;color:#a9adbb;font-size:12px;text-align:center}

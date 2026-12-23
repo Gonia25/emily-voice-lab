@@ -148,7 +148,7 @@ export class DuplexGate{
     // digital/room silence to the recognizer before each utterance.
     const firstEnergy=this.frames.findIndex(frame=>rms(frame)>Math.max(.003,this.floor*1.35));
     if(firstEnergy>0){
-     const pad=Math.ceil(260/ms),trim=Math.max(0,firstEnergy-pad);
+     const pad=Math.ceil(380/ms),trim=Math.max(0,firstEnergy-pad);
      for(const frame of this.frames.splice(0,trim))this.lengthMs-=frame.length/this.rate*1000;
     }
     this.voicedMs=this.onset;this.cleanMs=interference?0:this.onset;

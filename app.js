@@ -8,7 +8,7 @@ const objectiveTrial=true;
 import {normalize,scriptedText} from './engine.js';
 import {isStop,normalized} from './pathway-policy.js';
 import {modelPins} from './model-pins.js';
-import {AudioLab,resample16k} from './audio.js?v=22';
+import {AudioLab,resample16k} from './audio.js?v=24';
 import {connectionTone} from './ring-tone.js';
 import {backupState,resetBackup,transcribe,prepareTranscription} from './local-voice.js';
 import {rankedNativeVoices,nativeVoiceLabel,configureNativeUtterance} from './native-voice.js';
@@ -18,8 +18,9 @@ import {lowMemoryProfile,allowedMobileModel,selectMobileModel,crashKey} from './
 import {creativityValue,composeTurn} from './creative-turn.js';
 import {assessOverlap,endpointMs,turnContextPrompt,stablePrefix} from './turn-flow.js?v=22';
 import {SpeechGate} from './speech-vad.js';
-import {IncrementalASR} from './stream-asr.js?v=22';
-import {TurnBook,bounded} from './turn-book.js';
+import {IncrementalASR} from './stream-asr.js?v=24';
+import {BrowserSpeech} from './browser-speech.js?v=24';
+import {TurnBook,bounded} from './turn-book.js?v=24';
 import * as voice from './neural-emily.js';
 const $=id=>document.getElementById(id),now=()=>performance.now();
 const speech=window.speechSynthesis;
@@ -31,6 +32,7 @@ function runtimeMark(value){try{if(value)globalThis.localStorage?.setItem(crashK
 
 let graph,node,practice={},vars={},history=[],trace=[],lastEmily='',startTime=0;
 let active=false,testingMic=false,testing=false,sampleSegmentId=null,micMuted=false,recognizing=false,paused=false;
+let micPreflightJob=null,micPreflightTicket=0,micPreflightState='idle',speechServiceApproved=false;
 let opening,streamPrepare,streamError=false,engine,engineId,engineLoading,modelAbort,engineError=false,preparing,warmGeneration=0;
 let dialing=false,ring=null,callClock=null,connectedAt=0,modelErrorText='',freeTalk=false;
 const compact=id=>id==='gguf350'||id==='gguf1200';
@@ -63,12 +65,44 @@ function state(){
     queue:audioQueue.length,queueBytes:audioQueue.reduce((s,j)=>s+(j.record?.samples?.byteLength||0),0),
     pcmBytes:v.bytes+(lastPlayback?.pcm?.samples.byteLength||0),generation:warmGeneration,
     workers:Number(!!streaming.worker)+v.workers+backupState().workers+Number(!!engine||!!engineLoading),
-    vad:classifier.backend,runtime:streaming.runtime,rate:audio.ctx?.sampleRate,inputLive:inputLive(),asrReady:streaming.ready||backupState().ready,
-    status:!active?'ended':!inputLive()||!streaming.ready&&!backupState().ready?'paused':output?'speaking':foreground?'processing':'listening'};
+    vad:classifier.backend,runtime:streaming.runtime,rate:audio.ctx?.sampleRate,inputLive:inputLive(),asrReady:browserSpeech.listening||streaming.ready||backupState().ready,
+    status:!active?'ended':!inputLive()||!browserSpeech.listening&&!streaming.ready&&!backupState().ready?'paused':output?'speaking':foreground?'processing':'listening'};
+}
+function preflightLive(){return audio.stream?.getAudioTracks?.().some(t=>t.readyState==='live')||false}
+function renderMicPreflight(){
+  const button=$('enable-mic'),label=$('mic-preflight-state');if(!button||!label)return;
+  if(micPreflightState==='ready'&&!preflightLive())micPreflightState='idle';
+  const prepared=micPreflightState==='ready';
+  button.disabled=active||testing||testingMic||!!micPreflightJob;
+  button.textContent=micPreflightJob?'Requesting permission…':prepared?'Microphone enabled':micPreflightState==='denied'?'Retry microphone':'Enable microphone';
+  button.setAttribute('aria-pressed',String(prepared));
+  label.textContent=micPreflightJob?'Allow access in the browser prompt.':prepared?(speechServiceApproved?'Microphone ready · recognition starts with the call.':'Ready. Nothing is recorded until the call starts.'):micPreflightState==='denied'?'Microphone unavailable. Check site permissions or start the call and type.':(BrowserSpeech.supported()?"Enable before the call. Your browser's speech service may receive your audio.":'Enable before the call. Speech stays on this device.');
+}
+function releaseMicPreflight(){
+  micPreflightTicket++;micPreflightJob=null;micPreflightState='idle';speechServiceApproved=false;audio.stop(false,false);audio.setMicMuted(false);idleMeter();
+}
+async function enableMicPreflight(){
+  if(active||testing||testingMic||micPreflightJob)return;
+  if(micPreflightState==='ready'&&preflightLive()){releaseMicPreflight();controls();return}
+  const ticket=++micPreflightTicket;
+  micPreflightState='idle';audio.setMicMuted(true);
+  // Only request permission and create the audio graph. No capture processor,
+  // speech recognition or recording is started until begin().
+  const job=bounded(audio.openMic(),15000);micPreflightJob=job;controls();
+  try{
+    await job;if(ticket!==micPreflightTicket)return;
+    const track=audio.stream?.getAudioTracks?.()[0];if(!track||track.readyState!=='live')throw Error('No live microphone');
+    micPreflightState='ready';speechServiceApproved=BrowserSpeech.supported();
+    track.addEventListener?.('ended',()=>{if(!active&&ticket===micPreflightTicket){releaseMicPreflight();controls()}},{once:true});
+  }catch{
+    if(ticket!==micPreflightTicket)return;
+    audio.stop(false,false);audio.setMicMuted(false);micPreflightState='denied';speechServiceApproved=false;
+  }finally{if(ticket===micPreflightTicket){micPreflightJob=null;controls()}}
 }
 function controls(){
   const busy=!!foreground||testing||dialing;$('forget').disabled=active||testing;
-  $('call').disabled=($('mode-free')?.getAttribute('aria-pressed')!=='true'&&!graph)||active||busy;
+  $('call').disabled=($('mode-free')?.getAttribute('aria-pressed')!=='true'&&!graph)||active||busy||!!micPreflightJob;
+  renderMicPreflight();
   $('end').disabled=!active&&!testing;
   $('replay').disabled=!lastEmily||busy||!active;
   $('speak').disabled=!active;$('speak').textContent=micMuted?'Unmute':'Mute';
@@ -99,7 +133,9 @@ function controls(){
   creativeUI();
   $('call-engine').textContent=creativity()===0?'Exact script':'In the page · '+creativity()+'%';
   const b=backupState();
-  $('asr-state').textContent=streaming.ready?'REALTIME SPEECH READY':b.ready?'WHISPER READY · LOCAL BACKUP':streamPrepare?'Preparing speech '+progressLabel:b.loading?'Preparing local backup':streamError?'Speech unavailable · retry or type':'Speech on standby';
+  const recognitionLabel=$('recognition-state');
+  if(recognitionLabel)recognitionLabel.textContent=browserSpeech.listening?'Enhanced browser recognition ready':streaming.ready?(streaming.loadedModel==='small'?'High-accuracy speech ready':streaming.loadedModel==='tiny-legacy'?'Speech ready · fallback recognizer':'Enhanced speech recognition ready'):streamError?'Speech unavailable · retry or type':streamPrepare?'Preparing speech '+progressLabel:'Preparing speech…';
+  $('asr-state').textContent=browserSpeech.listening?'BROWSER SPEECH READY':streaming.ready?(streaming.loadedModel==='small'?'HIGH-ACCURACY SPEECH READY':'REALTIME SPEECH READY'):b.ready?'WHISPER READY · LOCAL BACKUP':streamPrepare?'Preparing speech '+progressLabel:b.loading?'Preparing local backup':streamError?'Speech unavailable · retry or type':'Speech on standby';
   $('voice-state').textContent=$('output-mode').value==='neural'?(calibration&&voice.isNeuralVoiceReady()&&!fastMode()&&calibration.ms<=1250?'Emily · clips + measured synthesis':'Emily · recorded lines'):$('output-mode').value==='native'?'Local device speech':'Diagnostic voice';
 }
 function storageNotice(){
@@ -121,7 +157,7 @@ function ready(note){
   if(!audio.stream&&(paused||!inputLive()))return status('Type to answer','Microphone is off. Allow it and tap Resume audio, or keep typing.');
   if(paused)return status('Audio paused',note||'Tap Resume audio or type your reply.');
   if(!inputLive())return status('Connecting microphone…',note||'Allow microphone access or type your reply.');
-  if(!streaming.ready&&!backupState().ready)return status(streamPrepare||backupState().loading?'Speech is preparing…':'Speech unavailable',note||'You can type while speech prepares. Use Resume audio to retry.');
+  if(!browserSpeech.listening&&!streaming.ready&&!backupState().ready)return status(streamPrepare||backupState().loading?'Speech is preparing…':'Speech unavailable',note||'You can type while speech prepares. Use Resume audio to retry.');
   status('Listening…',note||'Speak naturally. You can interrupt Emily or mute at any time.');
 }
 function bubble(role,content){
@@ -162,7 +198,9 @@ function drawMeter(kind,bands,level){
 }
 const classifier=new SpeechGate();
 void classifier.prepare?.();
+const browserSpeech=new BrowserSpeech({onPartial:(text,meta)=>livePartial(text,meta),onState:msg=>{detail(msg);if(active){controls();ready()}}});
 const streaming=new IncrementalASR({
+  model:!mobileSafe&&Number(navigator.hardwareConcurrency||0)>=8&&(!navigator.deviceMemory||navigator.deviceMemory>=8)?'small':'tiny',
   preferSingleThread:mobileSafe,
   onPartial:livePartial,
   onFinal:(text,meta)=>{speechRepairs=0;const j=segments.get(meta?.id);if(j&&text){j.partial=text;j.stable=true}},
@@ -191,7 +229,7 @@ function retire(j,why){
   j.freeSpec?.controller.abort();j.freeSpec=null;
   clearTimeout(j.nativeFallbackTimer);j.voiceAttempt=(j.voiceAttempt||0)+1;
   if(j.segId!=null){
-    segments.delete(j.segId);try{streaming.cancel(j.segId)}catch{}
+    browserSpeech.cancel(j.segId);segments.delete(j.segId);try{streaming.cancel(j.segId)}catch{}
     if(activeSegment===j){activeSegment=null;interim()}
   }
   if(j.backup){resetBackup();if(active&&!micMuted)recoverSpeech()}
@@ -222,6 +260,7 @@ function retire(j,why){
 }
 function stopOutput(why='replaced'){if(output)book.finish(output,why)}
 function clearInput(reason){
+  for(const id of segments.keys())browserSpeech.cancel(id);
   micRevision++;speculation?.abort();speculation=null;
   for(const j of [...book.jobs])if(j!==output&&(j.segId!=null||reason==='end'||reason==='hidden'))book.finish(j,reason);
   activeSegment=null;segments.clear();audioQueue.length=0;classifier.reset?.();interim();audio.duck?.(false);
@@ -243,6 +282,7 @@ function joinThought(...pieces){return pieces.filter(Boolean).join(' ').replace(
 function startSegment(info){
   if(!active||paused||micMuted||dialing)return;
   const j=make('onset');
+  j.browserSpeech=browserSpeech.begin(info.id);
   Object.assign(j,{segId:info.id,dialogueRev,overlap:!!info.overlap,speaker:output,speakerText:lastEmily,partial:'',stable:false,voicedMs:0,
     startedAt:now(),onsetAt:info.onsetAt||now(),elapsedMs:0,barge:false,recognition:true});
   book.phase(j,'state',91000,'expired');
@@ -263,11 +303,15 @@ function startSegment(info){
     }
   }
   activeSegment=j;segments.set(info.id,j);
-  try{streaming.start(info.id);streaming.push(info.samples,16000,info.id)}catch{j.recognition=false}
+  if(j.browserSpeech){
+    // Browser speech gets the live input first. Keep the actual PCM in
+    // AudioLab, but don't run a second live decoder competing for the mic/CPU.
+    j.recognition=false;
+  }else try{streaming.start(info.id);streaming.push(info.samples,16000,info.id)}catch{j.recognition=false}
   if(!output)interim('…');
 }
 function maybeFreeSpeculate(j,quietMs,force=false){
-  if(!freeTalk||j.final||j.line||(foreground&&foreground!==j)||j.freeSpec||j.freeSpecTried||j.overlap&&!j.barge||j.echoLikely||!j.independentSpeech||j.voicedMs<250)return;
+  if(!freeTalk||j.browserSpeech||j.final||j.line||(foreground&&foreground!==j)||j.freeSpec||j.freeSpecTried||j.overlap&&!j.barge||j.echoLikely||!j.independentSpeech||j.voicedMs<250)return;
   const partial=joinThought(j.prefix,String(j.partial||'').trim());
   const words=normalized(partial).split(/\s+/).filter(Boolean);
   if(words.length<3||(!j.stable&&!/[?!.]$/.test(partial)))return;
@@ -295,7 +339,7 @@ function audioSegment(info){
       streaming.push(info.samples,16000,info.id);
     }
   }catch{j.recognition=false}
-  maybeFreeSpeculate(j,info.quietMs);
+  // Wait for the final acoustic endpoint before speculating on recognized words.
 }
 function cancelSegment(id){
   const j=segments.get(id);if(j){
@@ -322,6 +366,7 @@ function overlap(j,text,partial){
 function livePartial(text,meta){
   if(sampleSegmentId&&meta?.id===sampleSegmentId){interim(text);return}
   const j=segments.get(meta?.id);if(!j||!active||micMuted||paused||!text||(!j.endpoint&&j!==activeSegment))return;
+  if(meta?.backend==='browser')j.nativePartial=true;else if(j.nativePartial)return;
   const prior=j.partial;
   if(!prior)book.mark(j,'partial','primary');
   j.stable=stablePrefix(prior,text);
@@ -330,7 +375,7 @@ function livePartial(text,meta){
   // Late partials from slow devices are still evidence for this exact
   // segment, but never interrupt a newer turn or overwrite its live display.
   if(j.endpoint){maybeFreeSpeculate(j,j.quietMs||0,true);return}
-  interim(text);maybeFreeSpeculate(j,j.quietMs||0);
+  interim(text);
   if(!freeTalk&&j.dialogueRev===dialogueRev&&!j.overlap&&j.stable&&!j.speculated&&streaming.stats(j.segId)?.backlogMs<300){
     const selected=fastRoute(graph,node,text,practice);const line=selected?.node&&literalReply(selected.node,vars);
     if(line){j.speculated=true;speculation?.abort();speculation=new AbortController();preload(line,selected.node.name,j.alternate,speculation.signal)}
@@ -353,7 +398,7 @@ function endSegment(record){
   if(!record.heard||!record.samples?.length)return book.finish(j,'noise');
   if(output?.close)return book.finish(j,'end');
   j.replyBy=j.endpoint+replyBudget(j);
-  book.phase(j,'endpoint',freeTalk?4600:3150,'noFinal','primary');
+  book.phase(j,'endpoint',freeTalk?(streaming.loadedModel==='small'?10200:5800):3150,'noFinal','primary');
   if(foreground){
     const bytes=record.samples.byteLength;
     while(audioQueue.length&&(audioQueue.length>=2||state().queueBytes+bytes>2400000))book.finish(audioQueue[0],'overflow');
@@ -364,12 +409,32 @@ function endSegment(record){
   const overloaded=freeTalk&&streaming.ready&&record.independentSpeech&&!record.echoLikely&&
     ((j.progress?.backlogMs||0)>1000||(j.progress?.decodeLagMs||0)>1100);
   if(overloaded){
-    j.wholeFirst=true;streaming.cancel(j.segId);book.phase(j,'endpoint',6500,'noFinal','primary');book.mark(j,'fallback','primary');
-    j.result=streaming.transcribeWhole(record.samples,{timeoutMs:4500}).then(text=>({text}),error=>({error}));
+    j.wholeFirst=true;streaming.cancel(j.segId);book.phase(j,'endpoint',streaming.loadedModel==='small'?10500:6500,'noFinal','primary');book.mark(j,'fallback','primary');
+    j.result=streaming.transcribeWhole(record.samples,{timeoutMs:streaming.loadedModel==='small'?8500:4500}).then(text=>({text}),error=>({error}));
   }else if(cold&&j.recognition){
-    j.coldSpeech=true;book.phase(j,'endpoint',13000,'noFinal','primary');
-    j.result=streaming.finish(j.segId,{timeoutMs:11000}).then(text=>({text}),error=>({error}));
-  }else j.result=j.recognition?streaming.finish(j.segId,{timeoutMs:freeTalk?2350:1350}).then(text=>({text}),error=>({error})):Promise.resolve({error:true});
+    j.coldSpeech=true;book.phase(j,'endpoint',24000,'noFinal','primary');
+    j.result=streaming.finish(j.segId,{timeoutMs:22000}).then(text=>({text}),error=>({error}));
+  }else j.result=j.recognition?streaming.finish(j.segId,{timeoutMs:freeTalk?(streaming.loadedModel==='small'?8000:3300):1350}).then(text=>({text}),error=>({error})):Promise.resolve({error:true});
+  if(j.browserSpeech){
+    // A native final wins; if the browser service is unavailable or
+    // incomplete, decode the same original full waveform locally.
+    book.phase(j,'endpoint',streaming.loadedModel==='small'?12000:7500,'noFinal','primary');
+    j.result=browserSpeech.finish(j.segId,j.nativePartial?1500:900).then(async text=>{
+      if(text)return {text,via:'browser'};
+      if(!alive(j))return {error:true};
+      if(!streaming.ready&&streamPrepare){
+        // First-use model files may still be loading. Hold this real audio,
+        // never discard it merely because browser recognition was unavailable.
+        book.phase(j,'fallback',30000,'noFinal','primary');
+        if(!output)status('Preparing local recognition…','Holding your spoken words while the fallback is getting ready.');
+        try{await bounded(streamPrepare,22000,j.abort.signal)}catch{}
+      }
+      if(!alive(j)||!streaming.ready)return {error:true};
+      j.wholeFirst=true;book.mark(j,'fallback','primary');
+      try{return {text:await streaming.transcribeWhole(record.samples,{timeoutMs:streaming.loadedModel==='small'?8500:5200}),via:'primary'}}
+      catch(error){return {error}}
+    });
+  }
   maybeFreeSpeculate(j,record.quietMs,true);
   if(!foreground)void handleRecording(j);
   else void j.result.then(result=>{
@@ -391,27 +456,28 @@ async function handleRecording(j){
   foreground=j;phase();controls();
   if(!output)status('Recognizing your words…','Finishing this turn.');
   try{
-    const finalBudget=j.coldSpeech?11200:j.wholeFirst?4700:(freeTalk?2370:1370);
-    const stableText=String(j.partial||'').trim();
-    const trustworthyPartial=freeTalk&&!j.wholeFirst&&!j.coldSpeech&&!j.overlap&&j.stable&&j.independentSpeech&&!j.echoLikely&&
-      stableText.split(/\s+/).length>=3&&/[.!?]$/.test(stableText)&&j.progress?.backlogMs<180&&j.progress?.decodeLagMs<250;
-    let r=await bounded(j.result,Math.max(1,(trustworthyPartial?400:finalBudget)-(now()-j.endpoint)),j.abort.signal).catch(()=>({error:true}));
-    if(trustworthyPartial&&!r.text&&alive(j)){
-      // Only a stable, complete, fully ingested partial after a true endpoint
-      // can replace a tardy final. Never submit ongoing or overlap speech.
-      r={text:stableText};streaming.cancel(j.segId);book.mark(j,'fallback','primary');
-    }
+    const finalBudget=j.browserSpeech?(!streaming.ready&&streamPrepare?31000:streaming.loadedModel==='small'?11500:7000):j.coldSpeech?22200:j.wholeFirst?(streaming.loadedModel==='small'?9000:4700):(freeTalk?(streaming.loadedModel==='small'?8200:3370):1370);
+    const r=await bounded(j.result,Math.max(1,finalBudget-(now()-j.endpoint)),j.abort.signal).catch(()=>({error:true}));
     if(!alive(j))return;
-    let text=(r.text||'').trim(),via='primary';
+    let text=(r.text||'').trim(),via=r.via||'primary';
+    const speechEvidence=streaming.evidenceFor(j.segId);
+    if(text&&via==='primary'&&!j.wholeFirst&&j.record?.samples?.length&&streaming.ready&&
+      speechEvidence&&speechEvidence.confidence<.72&&!j.echoLikely){
+      book.mark(j,'fallback','primary');book.phase(j,'fallback',streaming.loadedModel==='small'?9500:5000,'noFinal','primary');
+      try{
+        const reviewed=await streaming.transcribeWhole(j.record.samples,{timeoutMs:streaming.loadedModel==='small'?8500:4200,detailed:true});
+        if(alive(j)&&reviewed.text&&reviewed.confidence!=null&&reviewed.confidence>speechEvidence.confidence+.06)text=reviewed.text;
+      }catch{}
+    }
     if(!text){
-      if(r.error?.name==='TimeoutError'||r.error&&now()-j.endpoint>=(freeTalk?2340:1340))book.mark(j,'timeout','primary','noFinal');
+      if(r.error?.name==='TimeoutError'||r.error&&now()-j.endpoint>=(freeTalk?3340:1340))book.mark(j,'timeout','primary','noFinal');
       if(j.record.weak||j.echoLikely||(!r.error&&!j.partial&&j.voicedMs<550))return book.finish(j,'noise');
       const recognized=String(j.partial||'').trim();
       const completePartial=recognized&&(
         (recognized.split(/\s+/).length>=2&&!j.record?.weak&&j.quiet>=400)||
         (/\?\s*$/.test(lastEmily)&&recognized.split(/\s+/).length<=3&&j.voicedMs>=200)
       );
-      if(freeTalk&&completePartial&&j.independentSpeech&&!j.echoLikely&&j.voicedMs>=250&&
+      if(freeTalk&&!streaming.ready&&completePartial&&j.independentSpeech&&!j.echoLikely&&j.voicedMs>=250&&
         (j.progress?.backlogMs??0)<300&&(j.progress?.decodeLagMs??0)<650){
         // Grounded ASR text already observed during actual speech. Do not
         // discard it solely because a slow final callback missed its window.
@@ -896,11 +962,11 @@ function finishDial(session){
 }
 function begin(){
   const free=$('mode-free')?.getAttribute('aria-pressed')==='true';
-  if((!free&&!graph)||active||testing)return;
+  if((!free&&!graph)||active||testing||micPreflightJob)return;
   if(!free&&hosted($('model').value)&&!engine?.ready){showCloud();return}
   if(testingMic){audio.stop(false,false);testingMic=false;$('mic-test').textContent='Test microphone'}
   runtimeMark('call:'+($('model').value||'script'));
-  book.begin();speechRepairs=0;dialogueRev=0;active=true;paused=false;micMuted=false;recognizing=false;opening=null;
+  book.begin();speechRepairs=0;dialogueRev=0;micPreflightTicket++;micPreflightState='idle';active=true;paused=false;micMuted=false;recognizing=false;opening=null;
   classifier.reset?.();audio.setMicMuted(false);
   history=[];trace=[];vars={first_name:$('first').value.trim().replace(/[^\p{L} '’-]/gu,'').slice(0,50)||'Daniel'};
   practice={};lastEmily='';lastPlayback=null;startTime=Date.now();speakerEndedAt=0;freeTalk=free;
@@ -908,7 +974,7 @@ function begin(){
   $('typed').value='';$('log').replaceChildren();interim();node=graph?.start||null;displayPath(node,free?'Free conversation':'Greeting');
   dialing=true;$('call-clock').hidden=true;status('Connecting…','');controls();
   const session=book.session;
-  const unlocked=audio.unlock();void openDuplex();void startPreparation();
+  const unlocked=audio.unlock();if(speechServiceApproved){browserSpeech.setAllowed(true);browserSpeech.start()}void openDuplex();void startPreparation();
   // The large model may download/compile while the page is idle, but
   // never let a cold neural warm-up starve active speech recognition.
   if(free)void warmFreeAI();
@@ -925,11 +991,13 @@ function idleMeter(){
   $('audio-level').textContent='— dB';$('spectrum').className='spectrum';bars.forEach(x=>x.style.height='4px');
 }
 function hangup(msg='Call ended'){
+  browserSpeech.stop();browserSpeech.setAllowed(false);speechServiceApproved=false;
+
   if(freeTalk&&mobileSafe)void import('./studio/human-voice.js?v=22').then(m=>m.releaseHumanVoice()).catch(()=>{});
   active=false;dialing=false;ring?.cancel();ring=null;clearInterval(callClock);callClock=null;$('call-clock').hidden=true;testing=false;testingMic=false;opening=null;recognizing=false;paused=false;
   if(sampleSegmentId)streaming.cancel(sampleSegmentId);sampleSegmentId=null;
   clearInput('end');book.endAll();stopOutput('end');
-  audio.stopSpeaker();audio.stop(false,false);micMuted=false;audio.setMicMuted(false);
+  audio.stopSpeaker();audio.stop(false,false);micPreflightTicket++;micPreflightJob=null;micPreflightState='idle';micMuted=false;audio.setMicMuted(false);
   practice={};vars={};lastPlayback=null;idleMeter();voice.clearVoiceCache();
   if(mobileSafe){warmGeneration++;const old=engine;if(!(old?.backend==='gguf'&&old.ready))modelAbort?.abort();if(!['paired','cloud'].includes(old?.backend)&&!(old?.backend==='gguf'&&old.ready)){engine=null;engineId=null;Promise.resolve(old?.unload?.()).catch(()=>{})}engineLoading=null;streaming.close();resetBackup();voice.releaseVoice();calibration=null;runtimeMark(null)}
   else if(!engine?.ready&&!engineLoading)runtimeMark(null);
@@ -937,6 +1005,7 @@ function hangup(msg='Call ended'){
 }
 
 $('call').onclick=begin;$('end').onclick=()=>hangup();
+$('enable-mic').onclick=enableMicPreflight;
 function setTalkMode(free){
   $('mode-free')?.setAttribute('aria-pressed',String(!!free));
   $('mode-script')?.setAttribute('aria-pressed',String(!free));
@@ -953,18 +1022,18 @@ $('speak').onclick=()=>{
   if(!active)return;
   micMuted=!micMuted;
   if(micMuted){
-    clearInput('userMute');book.mark(null,'muted');audio.setMicMuted(true);
+    browserSpeech.stop();clearInput('userMute');book.mark(null,'muted');audio.setMicMuted(true);
     if(opening){audio.stop(false,false);opening=null;recognizing=false}
     detail('Muted. No microphone speech is processed.');
   }else{
-    audio.setMicMuted(false);book.mark(null,'unmuted');detail('Microphone unmuted.');
+    audio.setMicMuted(false);if(speechServiceApproved)browserSpeech.start();book.mark(null,'unmuted');detail('Microphone unmuted.');
     if(!audio.duplex||paused)void openDuplex();
   }
   ready();
 };
 function suspend(){
-  if(testingMic){audio.stop(false,false);testingMic=false;$('mic-test').textContent='Test microphone';idleMeter()}
-  if(!active)return;
+  browserSpeech.stop();    if(testingMic){audio.stop(false,false);testingMic=false;$('mic-test').textContent='Test microphone';idleMeter()}
+  if(!active){if(micPreflightJob||micPreflightState==='ready'){releaseMicPreflight();controls()}return;}
   ring?.cancel();ring=null;
   paused=true;recognizing=false;opening=null;clearInput('hidden');stopOutput('hidden');audio.stop(false,false);
   ready('Return to the call to resume.');
@@ -974,6 +1043,7 @@ async function resume(){
   book.resume();book.mark(null,'state');if(dialing)finishDial(book.session);
   if(!streaming.ready&&!backupState().ready&&!backupState().loading)void startPreparation(false);
   if(micMuted)return ready();
+
   if(!audio.duplex||paused||!audio.inputReady()){
     if(audio.stream?.getAudioTracks?.()[0]?.muted)audio.stop(false,false);
     void audio.unlock().catch(()=>{});await openDuplex()}
@@ -1087,7 +1157,8 @@ $('prepare').onclick=()=>{status('Preparing local models…',mobileSafe?'On mobi
   if(!active)status(engine?.ready?'AI ready':$('model').value==='script'?'Practice ready':'AI not ready',engine?.ready?'Start the call whenever you’re ready.':$('model').value==='script'?'No language model selected.':(modelErrorText||'Open Settings to retry or choose another model.'))
 })};
 $('mic-test').onclick=async()=>{
-  if(active)return;
+  if(active||micPreflightJob)return;
+  if(micPreflightState==='ready')releaseMicPreflight();
   if(testingMic){testingMic=false;audio.stop(false,false);idleMeter();$('mic-test').textContent='Test microphone';detail('Mic test ended.');return}
   const rev=++micRevision;
   try{testingMic=true;$('mic-test').textContent='Stop mic test';await bounded(audio.start({test:true}),15000);

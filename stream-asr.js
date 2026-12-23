@@ -8,14 +8,14 @@ export class IncrementalASR{
   workerFactory=null,model='tiny',preferSingleThread=false,allowDownload=true}={}){
   Object.assign(this,{onPartial,onFinal,onSpeechStart,onError,onHealth,workerFactory,model,preferSingleThread,allowDownload});
   this.worker=null;this.ready=false;this.preparePromise=null;this.runtime=null;
-  this.segments=new Map;this.batches=new Map;this.latestId=null;this.counter=0;this.serial=0;this.generation=0;
+  this.segments=new Map;this.batches=new Map;this.evidence=new Map;this.latestId=null;this.counter=0;this.serial=0;this.generation=0;
  }
- get backend(){return this.ready?'moonshine-tiny-streaming':'pending'}
+ get backend(){return this.ready?'moonshine-'+(this.loadedModel||'tiny')+'-streaming':'pending'}
  _health(kind,reason,fields={}){this.onHealth({kind,reason,generation:this.generation,...fields})}
  _dispose(){
   ++this.generation;
   try{this.worker?.terminate()}catch{}
-  this.worker=null;this.ready=false;this.runtime=null;
+  this.worker=null;this.ready=false;this.runtime=null;this.loadedModel=null;this.fallbackReason=null;
   for(const p of this.batches.values()){clearTimeout(p.timer);p.reject(Error('Speech worker was replaced'))}this.batches.clear();
  }
  _spawn(single){
@@ -23,7 +23,7 @@ export class IncrementalASR{
   const generation=this.generation;
   this.single=single;
   try{
-   const w=this.worker=this.workerFactory?this.workerFactory():new Worker(new URL('moonshine-worker.js?v=22',ASSETS),{type:'module'});
+   const w=this.worker=this.workerFactory?this.workerFactory():new Worker(new URL('moonshine-worker.js?v=24',ASSETS),{type:'module'});
    w.onmessage=e=>{if(generation===this.generation)this._message(e.data)};
    w.onerror=e=>{
     e.preventDefault?.();
@@ -39,7 +39,7 @@ export class IncrementalASR{
   const p=new Promise((resolve,reject)=>{this.resolveLoad=resolve;this.rejectLoad=reject});
   this.preparePromise=p;
   this.progress=progress;
-  this.loadTimer=setTimeout(()=>this._fail(Error('Speech download deadline elapsed'),false),120000);
+  this.loadTimer=setTimeout(()=>this._fail(Error('Speech download deadline elapsed'),false),this.model==='small'?220000:120000);
   this._spawn(this.preferSingleThread);
   return p;
  }
@@ -70,7 +70,7 @@ export class IncrementalASR{
    const p=this.batches.get(m.id);if(!p)return;
    this.batches.delete(m.id);clearTimeout(p.timer);
    if(m.type==='batch-error')p.reject(Error(m.message||'Whole speech decode failed'));
-   else{this.finalTimeouts=0;p.resolve(String(m.text||'').trim())}
+   else{this.finalTimeouts=0;const text=String(m.text||'').trim();p.resolve(p.detailed?{text,confidence:m.confidence??null}:text)}
    return;
   }
   if(m.type==='progress'){
@@ -78,7 +78,7 @@ export class IncrementalASR{
    return;
   }
   if(m.type==='loaded'){
-   this.ready=true;
+   this.ready=true;this.loadedModel=m.model||'tiny';this.fallbackReason=m.fallbackReason||null;
    this.runtime=m.runtime||'unknown';this.receipts=!!m.receipts;
    this._settleLoad();this._health('ready',this.runtime,{runtime:this.runtime});
    for(const s of this.segments.values())this._activate(s);
@@ -99,6 +99,8 @@ export class IncrementalASR{
   }
   if(m.type==='final'||m.type==='partial'){
    const key=m.line?.id??'active';
+   const scores=(m.line?.words||[]).map(w=>Number(w.confidence)).filter(n=>Number.isFinite(n)&&n>0&&n<=1);
+   if(scores.length)s.confidenceByLine.set(key,scores);
    const text=String(m.text||'').trim();
    if(s.complete.has(key)&&m.type==='partial')return;
    if(m.type==='final'){
@@ -113,14 +115,17 @@ export class IncrementalASR{
   }else if(m.type==='stopped'){
    if(s.partial){this._settle(s,failure('Speech ended before final confirmation','UnconfirmedTextError'));return}
    const text=[...s.complete.values()].join(' ').trim();
-   this.finalTimeouts=0;this._settle(s,null,text);
+   this.finalTimeouts=0;
+   const scores=[...s.confidenceByLine.values()].flat();
+   if(scores.length){this.evidence.set(s.id,{confidence:scores.reduce((a,b)=>a+b,0)/scores.length,min:Math.min(...scores)});while(this.evidence.size>16)this.evidence.delete(this.evidence.keys().next().value)}
+   this._settle(s,null,text);
    this.onFinal(text,{id:s.id,backend:'moonshine'});
   }
  }
  start(id=++this.counter){
   if(this.segments.has(id))return id;
   while(this.segments.size>=4)this.cancel(this.segments.keys().next().value);
-  const s={id,serial:++this.serial,complete:new Map(),partial:'',last:'',started:false,
+  const s={id,serial:++this.serial,complete:new Map(),confidenceByLine:new Map(),partial:'',last:'',started:false,
    queued:[],sent:0,accepted:0,decoded:0,samples:0,pressure:false};
   this.segments.set(id,s);
   this.latestId=id;
@@ -203,12 +208,13 @@ export class IncrementalASR{
   this._settle(s,reason);
   if(s.started&&this.worker)this._send(s,'cancel');
  }
- transcribeWhole(data,{timeoutMs=3500}={}){
+ evidenceFor(id){return this.evidence.get(id)||null}
+ transcribeWhole(data,{timeoutMs=3500,detailed=false}={}){
   if(!this.ready||!this.worker||!data?.length)return Promise.reject(Error('Speech model unavailable'));
   const samples=Float32Array.from(data),id='batch-'+(++this.serial);
   return new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>{this.batches.delete(id);reject(failure('Whole speech decode timed out','TimeoutError'))},timeoutMs);
-    this.batches.set(id,{resolve,reject,timer});
+    this.batches.set(id,{resolve,reject,timer,detailed});
     try{this.worker.postMessage({type:'batch',id,serial:id,samples},[samples.buffer])}catch(e){clearTimeout(timer);this.batches.delete(id);reject(e)}
   });
  }

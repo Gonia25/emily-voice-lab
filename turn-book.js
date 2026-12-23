@@ -3,7 +3,7 @@
 const allowed=(s)=>new Set(s.split(' '));
 const events=allowed('session heartbeat state repair muted unmuted onset partial endpoint queued final fallback route model token prepare scheduled signal nativeStart outputEnd timeout terminal busy replay greeting typed cancel blocked retry');
 const reasons=allowed('ok userMute end replaced silent noise echo feedback ambiguous expired noFinal noRoute noStart noEnd noSignal unavailable missingFrames interrupted error aborted overflow canceled stale permission hidden retired');
-const methods=allowed('none primary backup script model fallback exact cache generated device diagnostic text');
+const methods=allowed('none primary browser backup script model fallback exact cache generated device diagnostic text');
 const contexts=allowed('running suspended interrupted closed');
 const tracks=allowed('live ended missing');
 const states=allowed('listening paused speaking processing ended');
