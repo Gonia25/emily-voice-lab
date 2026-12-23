@@ -40,16 +40,23 @@ export function assessOverlap({
  return 'ambiguous';
 }
 export function endpointMs({text='',voicedMs=0,overlap=false,questionExpected=false,stable=false,
- lastChangeAt=0,backlogMs=0,decodeLagMs=0,progress,fast=false}={}){
+ lastChangeAt=0,backlogMs=0,decodeLagMs=0,progress,fast=false,patient=false}={}){
  const w=words(text),t=w.join(' ');
  if((progress?.backlogMs??backlogMs)>350||(progress?.decodeLagMs??decodeLagMs)>850)return 960;
- if(!w.length)return overlap?560:650;
- // A productive pause takes precedence over punctuation guessed by ASR.
- if(/[,;:]\s*$/.test(text)||(!/-[a-z]+[?.!]?$/i.test(text.trim())&&/\b(and|but|because|so|if|when|that|to|the|a|an|with|for|of|in|than|or|my|your|our|i|we|you|he|she|they|um|uh)$/.test(t))||
+ if(!w.length)return overlap?780:1100;
+ const unfinished=/[,;:]\s*$/.test(text)||(!/-[a-z]+[?.!]?$/i.test(text.trim())&&/\b(and|but|because|so|if|when|that|to|the|a|an|with|for|of|in|than|or|my|your|our|i|we|you|he|she|they|um|uh)$/.test(t))||
  /^(i think|i was|i am|i want|it depends|i would|i could|i have|i mean|let me|we need|i guess)$/.test(t)||
- (/^(if|because|when|unless|although)\b/.test(t)&&w.length<=4))return 960;
+ (/^(if|because|when|unless|although)\b/.test(t)&&w.length<=6);
  const unchanged=lastChangeAt>0&&performance.now()-lastChangeAt>=350;
  const settled=stable||unchanged;
+ if(patient){
+  if(unfinished||w.length<5)return 1500;
+  if(/[?]$/.test(text.trim())&&w.length>=3&&settled)return 900;
+  if(/[.!]$/.test(text.trim())&&w.length>=8&&settled)return 980;
+  return settled?1250:1500;
+ }
+ // A productive pause takes precedence over punctuation guessed by ASR.
+ if(unfinished)return 960;
  if(questionExpected&&w.length<=2&&settled&&voicedMs>=180)return fast?400:460;
  if(/[?!.]$/.test(text.trim())&&w.length>=3&&settled)return fast?410:480;
  if(w.length<=2&&!questionExpected)return 760;

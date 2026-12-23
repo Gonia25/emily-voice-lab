@@ -165,7 +165,7 @@ export class DuplexGate{
    elapsedMs:this.lengthMs,echoLikely:this.echoMs>this.cleanMs*2&&this.cleanMs<240,
    independentSpeech:this.cleanMs>=320,onsetAt:this.onsetAt,noiseMs:this.noiseMs};
   this.onAudio({...info,samples:resample16k(data,this.rate),voiced});
-  const pause=Math.min(1150,Math.max(400,Number(this.endpoint?.(info))||580));
+  const pause=Math.min(1800,Math.max(400,Number(this.endpoint?.(info))||900));
   // A hard storage boundary is not permission to answer an unfinished thought.
   if(this.lengthMs>=90000){
    const id=this.id;this.reset();this.onCancel(id);

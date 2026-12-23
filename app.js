@@ -1,6 +1,6 @@
 import {conditionNeural} from './acoustic/safety.mjs';
 import * as score from './lib/live.mjs';
-import {goalTurn} from './goal-turn.js?v=18';
+import {goalTurn} from './goal-turn.js?v=19';
 import {connectPair} from './pair-engine.js';
 import {connectCloud} from './cloud-engine.js';
 import {emilyReply} from './studio/talk.js';
@@ -176,7 +176,7 @@ const audio=new AudioLab({
   onMeter:drawMeter,onRecord:endSegment,onSegmentStart:startSegment,onSegmentAudio:audioSegment,onSegmentCancel:cancelSegment,
   classifySpeech:(data,rate,p,out)=>classifier.classify(data,rate,p,out),
   endpoint:info=>{const j=segments.get(info.id);return endpointMs({...info,text:j?.partial||'',stable:j?.stable,lastChangeAt:j?.lastChangeAt,
-    progress:streaming.stats?.(info.id),fast:j?.fast??fastMode(),questionExpected:/\?\s*$/.test(lastEmily)})},
+    progress:streaming.stats?.(info.id),fast:freeTalk?false:(j?.fast??fastMode()),patient:!!freeTalk,questionExpected:/\?\s*$/.test(lastEmily)})},
   onFrame:({generation})=>{if(active&&!micMuted&&generation===audio.captureId)book.pulse(captureGen)},
   onHealth:audioHealth,onState:msg=>{if(!active||!output)detail(msg)}
 });
@@ -527,28 +527,46 @@ async function emergencyVoice(j){
     if(started===false&&alive(j))book.finish(j,'unavailable');
   }catch{if(alive(j))book.finish(j,'unavailable')}
 }
-function device(j){
+function device(j,opts={}){
   if(!alive(j))return;
-  if(j.voice==='neural'&&$('emily-only').checked)return book.finish(j,'unavailable');
-  const recover=()=>j.voice==='neural'&&!j.signalAt&&!j.emergencyTried?void emergencyVoice(j):book.finish(j,'unavailable');
+  if(j.voice==='neural'&&$('emily-only').checked&&!opts.allowRemote)return book.finish(j,'unavailable');
+  const recover=()=>opts.noRobot?book.finish(j,'unavailable'):j.voice==='neural'&&!j.signalAt&&!j.emergencyTried?void emergencyVoice(j):book.finish(j,'unavailable');
   if(!speech||!window.SpeechSynthesisUtterance)return recover();
   const u=new SpeechSynthesisUtterance(voice.pronounce(j.line));
   const v=configureNativeUtterance(u,speech.getVoices(),$('voice').value,j.rate);
-  if(v?.localService!==true)return recover();
+  if(!opts.allowRemote&&v?.localService!==true)return recover();
   const hints=score.planFor(j,node,vars,literalReply);
   if(hints){score.nativeHints(u,hints);j.delivery=' · '+j.preset+' · device hints only'}
   const attempt=j.voiceAttempt=(j.voiceAttempt||0)+1;
   const current=()=>alive(j)&&output===j&&j.voiceAttempt===attempt;
   j.via='device';j.duration=Math.min(65000,Math.max(6500,j.line.length*110/j.rate));
   j.scheduled=true;phase();book.phase(j,'scheduled',j.voice==='neural'?2300:1800,'noStart','device');
-  if(j.voice==='neural')j.nativeFallbackTimer=setTimeout(()=>{if(current()&&!j.signalAt)recover()},1450);
+  if(j.voice==='neural'&&!opts.noRobot)j.nativeFallbackTimer=setTimeout(()=>{if(current()&&!j.signalAt)recover()},1450);
   u.onstart=()=>{if(current()){clearTimeout(j.nativeFallbackTimer);audible(j,now())}};
   u.onend=()=>{if(current()){clearTimeout(j.nativeFallbackTimer);if(!j.signalAt&&j.voice==='neural')recover();else completed(j)}};
   u.onerror=()=>{if(current()){clearTimeout(j.nativeFallbackTimer);recover()}};
   detail('Device playback · '+nativeVoiceLabel(v)+(hints?' · device hints only':''));
   try{speech.speak(u)}catch{if(current())recover()}
 }
+async function speakFree(j){
+  const isCurrent=()=>alive(j)&&output===j;
+  const signal=j.abort?.signal;
+  try{
+    const {speakHuman}=await import('./studio/human-voice.js');
+    const clip=await speakHuman(j.line,$('human-voice')?.value||'af_heart',{signal,onStatus:t=>detail(t)});
+    if(!isCurrent())return;
+    j.via='human';j.scheduled=true;j.duration=1000*clip.samples.length/clip.sampleRate;phase();
+    detail('Neural voice');
+    const started=await audio.play(clip.samples,clip.sampleRate,()=>completed(j),1,{isCurrent,onFirstOutput:({at})=>audible(j,at)});
+    if(started===false&&isCurrent())book.finish(j,'unavailable');
+  }catch{
+    if(!isCurrent())return;
+    detail('Neural voice unavailable. Using the best voice on this device.');
+    device(j,{allowRemote:true,noRobot:true});
+  }
+}
 async function speak(j){
+  if(freeTalk)return speakFree(j);
   const isCurrent=()=>alive(j)&&output===j;
   const signal=j.abort.signal;
   const until=now()+(j.fast?1850:3400);
@@ -727,7 +745,9 @@ function setTalkMode(free){
   $('mode-free')?.setAttribute('aria-pressed',String(!!free));
   $('mode-script')?.setAttribute('aria-pressed',String(!free));
   const note=$('mode-note');
-  if(note)note.textContent=free?'No script. She says hello, then answers whatever you say. Her recordings only cover the script, so this voice is your device’s.':'She follows the pathway and says the written lines.';
+  if(note)note.textContent=free?'No script. She waits until you finish, then answers in a neural voice. The first call downloads that voice once.':'She follows the pathway and says the written lines.';
+  document.body.classList.toggle('script-mode',!free);
+  if(free)import('./studio/human-voice.js').then(m=>m.warmHumanVoice(t=>detail(t))).catch(()=>{});
 }
 $('mode-free').onclick=()=>setTalkMode(true);
 $('mode-script').onclick=()=>setTalkMode(false);

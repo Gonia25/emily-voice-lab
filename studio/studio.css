@@ -12,4 +12,6 @@ body.face #mobile-notice{display:none!important}
 .call-choice{width:min(100%,360px);margin:4px auto 16px;display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
 .call-choice button{flex:1;min-width:140px;border:1px solid #ffffff22;background:#161b24}
 .call-choice button[aria-pressed=true]{background:#d6fae8;color:#142e26;font-weight:700}
-#mode-note{flex-basis:100%;margin:2px 0 0;color:#a9adbb;font-size:13px;line-height:1.4;text-align:center}
+.human-voice{flex-basis:100%;display:flex;align-items:center;justify-content:center;gap:8px;color:#a9adbb;font-size:13px}
+.human-voice select{width:auto;min-width:180px;min-height:40px}
+body.face.script-mode .human-voice{display:none}
