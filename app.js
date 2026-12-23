@@ -1,8 +1,9 @@
 import {conditionNeural} from './acoustic/safety.mjs';
 import * as score from './lib/live.mjs';
-import {goalTurn} from './goal-turn.js?v=17';
+import {goalTurn} from './goal-turn.js?v=18';
 import {connectPair} from './pair-engine.js';
 import {connectCloud} from './cloud-engine.js';
+import {emilyReply} from './studio/talk.js';
 const objectiveTrial=true;
 import {normalize,scriptedText} from './engine.js';
 import {isStop,normalized} from './pathway-policy.js';
@@ -31,7 +32,7 @@ function runtimeMark(value){try{if(value)globalThis.localStorage?.setItem(crashK
 let graph,node,practice={},vars={},history=[],trace=[],lastEmily='',startTime=0;
 let active=false,testingMic=false,testing=false,sampleSegmentId=null,micMuted=false,recognizing=false,paused=false;
 let opening,streamPrepare,streamError=false,engine,engineId,engineLoading,modelAbort,engineError=false,preparing,warmGeneration=0;
-let dialing=false,ring=null,callClock=null,connectedAt=0,modelErrorText='';
+let dialing=false,ring=null,callClock=null,connectedAt=0,modelErrorText='',freeTalk=false;
 const compact=id=>id==='gguf350'||id==='gguf1200';
 const hosted=id=>id==='kilo-lightning';
 let pairConnecting=false,pairAbort=null,cloudConnecting=false,cloudAbort=null;
@@ -67,7 +68,7 @@ function state(){
 }
 function controls(){
   const busy=!!foreground||testing||dialing;$('forget').disabled=active||testing;
-  $('call').disabled=!graph||active||busy;
+  $('call').disabled=($('mode-free')?.getAttribute('aria-pressed')!=='true'&&!graph)||active||busy;
   $('end').disabled=!active&&!testing;
   $('replay').disabled=!lastEmily||busy||!active;
   $('speak').disabled=!active;$('speak').textContent=micMuted?'Unmute':'Mute';
@@ -617,6 +618,21 @@ async function submit(utterance,j){
   stopOutput();foreground=j;phase();
   book.phase(j,'route',Math.max(1,j.replyBy-now()-400),'noRoute');
   bubble('user',utterance);status('Emily thinking…','Choosing a response within the pathway.');controls();
+  if(freeTalk){
+    status('Emily thinking…','Answering you. No script.');
+    try{
+      const line=await emilyReply(history, j.abort?.signal);
+      if(!alive(j))return;
+      $('decision').textContent='Free conversation';
+      $('call-words').textContent='Live reply';
+      deliver(j,line,false);
+    }catch(e){
+      if(!alive(j))return;
+      const busy=/429|402|403/.test(String(e?.message||e));
+      deliver(j,busy?'The line is busy. Ask me again in a moment.':'I didn’t get a reply out. Ask me again.',false);
+    }
+    return;
+  }
   j.distress=/\b(?:passed away|lost my job|bereavement|laid off|grieving)\b/i.test(utterance);
   const input={graph,node,utterance,vars,practice,history,lastEmily,reasoning:j.mode,creativity:j.creativity,strictScript:true,backend:engine?.backend,complete:engine?.ready?(...args)=>infer(j,...args):undefined};
   try{
@@ -666,19 +682,21 @@ function finishDial(session){
   if(!active||!dialing||session!==book.session||document.hidden)return;
   dialing=false;ring?.cancel();ring=null;connectedAt=Date.now();$('call-clock').hidden=false;updateClock();
   clearInterval(callClock);callClock=setInterval(updateClock,1000);callClock.unref?.();
-  const j=make('greeting');$('call-words').textContent='Greeting';$('call-voice').textContent='';deliver(j,scriptedText(node,vars));
+  const j=make('greeting');$('call-words').textContent=freeTalk?'Live reply':'Greeting';$('call-voice').textContent='';
+  deliver(j,freeTalk?'Hello, this is Emily. How can I help you?':scriptedText(node,vars));
 }
 function begin(){
-  if(!graph||active||testing)return;
-  if(hosted($('model').value)&&!engine?.ready){showCloud();return}
+  const free=$('mode-free')?.getAttribute('aria-pressed')==='true';
+  if((!free&&!graph)||active||testing)return;
+  if(!free&&hosted($('model').value)&&!engine?.ready){showCloud();return}
   if(testingMic){audio.stop(false,false);testingMic=false;$('mic-test').textContent='Test microphone'}
   runtimeMark('call:'+($('model').value||'script'));
   book.begin();speechRepairs=0;dialogueRev=0;active=true;paused=false;micMuted=false;recognizing=false;opening=null;
   classifier.reset?.();audio.setMicMuted(false);
   history=[];trace=[];vars={first_name:$('first').value.trim().replace(/[^\p{L} '’-]/gu,'').slice(0,50)||'Daniel'};
-  practice={};lastEmily='';lastPlayback=null;startTime=Date.now();speakerEndedAt=0;
-  $('response-timing').textContent='Timing starts at the end of each detected turn.';$('decision').textContent='Greeting';
-  $('typed').value='';$('log').replaceChildren();interim();node=graph.start;displayPath(node,'Greeting');
+  practice={};lastEmily='';lastPlayback=null;startTime=Date.now();speakerEndedAt=0;freeTalk=free;
+  $('response-timing').textContent='Timing starts at the end of each detected turn.';$('decision').textContent=free?'Free conversation':'Greeting';
+  $('typed').value='';$('log').replaceChildren();interim();node=graph?.start||null;displayPath(node,free?'Free conversation':'Greeting');
   dialing=true;$('call-clock').hidden=true;status('Connecting…','');controls();
   const session=book.session;
   const unlocked=audio.unlock();void openDuplex();void startPreparation();
@@ -705,6 +723,14 @@ function hangup(msg='Call ended'){
 }
 
 $('call').onclick=begin;$('end').onclick=()=>hangup();
+function setTalkMode(free){
+  $('mode-free')?.setAttribute('aria-pressed',String(!!free));
+  $('mode-script')?.setAttribute('aria-pressed',String(!free));
+  const note=$('mode-note');
+  if(note)note.textContent=free?'No script. She says hello, then answers whatever you say. Her recordings only cover the script, so this voice is your device’s.':'She follows the pathway and says the written lines.';
+}
+$('mode-free').onclick=()=>setTalkMode(true);
+$('mode-script').onclick=()=>setTalkMode(false);
 if($('without-ai'))$('without-ai').onclick=()=>{if(active||preparing)return;$('model').value='script';$('model').onchange();begin()};
 $('replay').onclick=()=>{if(!active||!lastEmily||foreground||output?.close)return;stopOutput();deliver(make('replay'),lastEmily,false,true)};
 $('speak').onclick=()=>{

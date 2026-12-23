@@ -1,0 +1,58 @@
+const endpoint="https://ai-gateway.kilo.ai/api/v1/chat/completions"
+const model="nvidia/nemotron-3.5-lightning:free"
+const system=`You are Emily, live on a phone call. You are not reading a script.
+The call opened with exactly: "Hello, this is Emily. How can I help you?"
+Answer the person the way a sharp voice assistant would. Always one or two complete spoken sentences, never a single word.
+Answer what they actually asked, including general questions. Do not drag them back to a car script unless they brought up a vehicle.
+Never say you missed it. Never ask them to say something another way unless their message is empty.
+Do not invent prices, approvals, appointments, stock, or promises.
+If they are sexual or explicit, refuse in one short sentence and ask what they need. Do not repeat their wording.
+Output only the words you would speak. No labels, no quotes, no markdown.`
+
+function spoken(text){
+  let line=String(text||"").replace(/<think>[\s\S]*?<\/think>/gi,"").replace(/^Emily:\s*/i,"").trim()
+  line=line.replace(/^["“]|["”]$/g,"").trim()
+  if(!line) return ""
+  const parts=line.split(/(?<=[.!?])\s+/).filter(Boolean).slice(0,2)
+  line=parts.join(" ")
+  if(!/[.!?]$/.test(line)) line+="."
+  if(line.length>420) line=line.slice(0,420).replace(/\s+\S*$/,"")+"."
+  return line
+}
+
+export async function emilyReply(history, signal){
+  const messages=[
+    {role:"system", content:system},
+    ...history.filter(item=>item&&(item.role==="user"||item.role==="assistant")&&item.content).slice(-16).map(item=>({
+      role:item.role,
+      content:String(item.content).slice(0,800)
+    }))
+  ]
+  const controller=new AbortController()
+  const timer=setTimeout(()=>controller.abort(),14000)
+  const stop=()=>controller.abort()
+  signal?.addEventListener?.("abort", stop, {once:true})
+  try{
+    const response=await fetch(endpoint,{
+      method:"POST",
+      headers:{"Content-Type":"application/json"},
+      signal:controller.signal,
+      body:JSON.stringify({
+        model,
+        messages,
+        max_tokens:180,
+        temperature:0.7,
+        reasoning:{enabled:false},
+        include_reasoning:false
+      })
+    })
+    if(!response.ok) throw Error("AI "+response.status)
+    const data=await response.json()
+    const line=spoken(data.choices?.[0]?.message?.content)
+    if(!line) throw Error("empty")
+    return line
+  }finally{
+    clearTimeout(timer)
+    signal?.removeEventListener?.("abort", stop)
+  }
+}
