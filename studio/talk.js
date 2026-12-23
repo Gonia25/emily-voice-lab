@@ -24,17 +24,27 @@ function spoken(text){
 // Warm the existing free model once per page/session. This is a fixed,
 // non-personal probe, never user audio or conversation history. It runs
 // during the ring / greeting, never on a response's critical path.
-let warmAt=0,warmJob;
+let warmAt=0,warmJob,providerUntil=0;
+function noteLimit(response){
+ if(response.status!==429)return;
+ const header=response.headers.get('Retry-After');
+ const seconds=Number(header);
+ const delay=header&&Number.isFinite(seconds)?seconds*1000:header?(Date.parse(header)-Date.now()):30000;
+ providerUntil=Date.now()+Math.max(1000,Math.min(Number.isFinite(delay)?delay:30000,300000));
+}
+export function hostedCooldown(){return Math.max(0,providerUntil-Date.now())}
+
 export function warmFreeAI(){
- if(warmJob||Date.now()-warmAt<300000)return warmJob;
+ if(warmJob||hostedCooldown()||Date.now()-warmAt<300000)return warmJob;
  warmAt=Date.now();
  const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),5000);
  warmJob=fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},signal:ctl.signal,
    body:JSON.stringify({model,messages:[{role:"user",content:"Say ready."}],max_tokens:5,temperature:0,reasoning:{enabled:false},include_reasoning:false})})
-  .then(r=>r.ok?r.json():null).catch(()=>null).finally(()=>{clearTimeout(timer);warmJob=null});
+  .then(r=>{noteLimit(r);return r.ok?r.json():null}).catch(()=>null).finally(()=>{clearTimeout(timer);warmJob=null});
  return warmJob;
 }
 export async function emilyReply(history, signal){
+  if(hostedCooldown())throw Error('AI 429 · free provider cooldown');
   const messages=[
     {role:"system", content:system},
     ...history.filter(item=>item&&(item.role==="user"||item.role==="assistant")&&item.content).slice(-16).map(item=>({
@@ -61,7 +71,7 @@ export async function emilyReply(history, signal){
         include_reasoning:false
       })
     })
-    if(!response.ok) throw Error("AI "+response.status)
+    if(!response.ok){noteLimit(response);throw Error("AI "+response.status)}
     const data=await response.json()
     const line=spoken(data.choices?.[0]?.message?.content)
     if(!line) throw Error("empty")

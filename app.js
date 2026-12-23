@@ -3,7 +3,7 @@ import * as score from './lib/live.mjs';
 import {goalTurn} from './goal-turn.js?v=20';
 import {connectPair} from './pair-engine.js';
 import {connectCloud} from './cloud-engine.js';
-import {emilyReply,warmFreeAI} from './studio/talk.js?v=22';
+import {emilyReply,warmFreeAI} from './studio/talk.js?v=23';
 const objectiveTrial=true;
 import {normalize,scriptedText} from './engine.js';
 import {isStop,normalized} from './pathway-policy.js';
@@ -838,7 +838,7 @@ async function submit(utterance,j){
     }catch(e){
       if(!alive(j))return;
       const busy=/429|402|403/.test(String(e?.message||e));
-      deliver(j,busy?'The line is busy. Ask me again in a moment.':'I didn’t get a reply out. Ask me again.',false);
+      deliver(j,busy?'The free AI is temporarily busy. Please try again in a moment.':'I didn’t get a reply out. Ask me again.',false);
     }
     return;
   }
@@ -1173,7 +1173,7 @@ function prepareIdleHumanVoice(){
   if(active||voicePrepJob)return voicePrepJob;
   const btn=$('prepare-human-voice');if(btn){btn.disabled=true;btn.textContent='Preparing voice…'}
   const p=import('./studio/human-voice.js?v=22').then(m=>active?false:m.warmHumanVoice()).then(ok=>{
-    if(btn){btn.disabled=!!ok;btn.textContent=ok?'Neural voice ready':'Prepare neural voice'}
+    if(btn){btn.disabled=!!ok;btn.textContent=ok?'Neural model loaded':'Prepare neural voice'}
     return ok;
   }).catch(()=>{if(btn){btn.disabled=false;btn.textContent='Prepare neural voice'}return false})
     .finally(()=>{if(voicePrepJob===p)voicePrepJob=null});
