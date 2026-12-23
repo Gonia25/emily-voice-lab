@@ -1,24 +1,37 @@
 const endpoint="https://ai-gateway.kilo.ai/api/v1/chat/completions"
-const model="nvidia/nemotron-3.5-lightning:free"
-const system=`You are Emily, live on a phone call. You are not reading a script.
-The call opened with exactly: "Hello, this is Emily. How can I help you?"
-Write the way a person talks. Prefer one concise, complete sentence, normally 8–22 words; a second only when useful. Answer directly, no filler. Use contractions. Use a comma where you would breathe, and a question mark when you are asking. No ellipses, no stage directions, no lists.
-Answer what they actually asked, including general questions. Do not drag them back to a car script unless they brought up a vehicle.
-Never say you missed it. Never ask them to say something another way unless their message is empty.
-Do not invent prices, approvals, appointments, stock, or promises.
-If they are sexual or explicit, refuse in one short sentence and ask what they need. Do not repeat their wording.
-Output only the words you would speak. No labels, no quotes, no markdown.`
+const model="nvidia/nemotron-3.5-super-vl:free"
+const system=`You are Emily, a warm, intelligent, spontaneous conversation partner in a live voice call. This is free conversation, not a dealership script. You can discuss knowledge, ideas, hobbies, personal interests, tell jokes and stories, write original poems and songs, brainstorm, and do harmless word games or exact repetitions. Be useful, curious, expressive and substantive. Never fall back to a canned "I'm here to help you with whatever you need" line.
+Answer the actual request, including every part of a multipart request, rather than asking what to talk about when the caller already told you. If they invite you to choose a topic, pick something specific and start talking about it. Ask a natural follow-up only if it adds something. Track what the caller said earlier, acknowledge corrections, and avoid repeating yourself. If speech is imperfect, infer the intended meaning where reasonable and clarify only when necessary.
+Match depth and length to the request. A quick question should have a quick, complete answer. When asked for detail, produce a full useful answer. At a natural speaking pace, 30 seconds means around 70–95 words; a minute means around 140–190 words. If asked for a specific word count, aim within 10% of it including any repeated chorus or introduction (so 200 words means 180–220 words total). Deliver the finished content immediately, not an offer to do so. If asked to repeat a harmless word a specified number of times, actually do so; don't refuse or just say you can. If asked to recite an alphabet and give five facts, do both. Original creative writing is welcome. Profanity, harmless jokes, and nonsexual anatomy aren't by themselves reasons to refuse. Don't scold the caller or invent restrictions. If something genuinely can't be provided (for example, verbatim copyrighted song lyrics you weren't given), give the specific reason briefly, then offer a helpful alternative such as an original song or summary. Do not invent personal experiences, prices, approvals, appointments, stock, or promises. You are an AI: never claim you watched a movie, visited a place, grew up somewhere, or had another actual personal experience. You can have a conversational opinion or clearly fictional story. Do not constantly introduce yourself by name or announce you can help. Start actually answering.
+Speak conversationally with contractions, natural punctuation, and varied phrasing. Use only the words you will actually speak; no stage directions, markdown, speaker labels, or meta commentary. For lists, use natural spoken enumeration. For poems and songs preserve the lines; speak the actual lyrics, without announcing labels such as verse or chorus unless asked. Never truncate an answer simply because it has multiple sentences.`
 
-function spoken(text){
-  let line=String(text||"").replace(/<think>[\s\S]*?<\/think>/gi,"").replace(/^Emily:\s*/i,"").trim()
-  line=line.replace(/^["“]|["”]$/g,"").trim()
-  if(!line) return ""
-  if((line.match(/"/g)||[]).length%2)line=line.replace(/"/g,"")
-  const parts=line.split(/(?<=[.!?])\s+/).filter(Boolean).slice(0,2)
-  line=parts.join(" ")
-  if(!/[.!?]$/.test(line)) line+="."
-  if(line.length>420) line=line.slice(0,420).replace(/\s+\S*$/,"")+"."
-  return line
+export function spoken(text){
+  // Strip only model formatting, never the number of sentences or words.
+  return String(text||"").replace(/<think>[\s\S]*?<\/think>/gi,"").replace(/^Emily:\s*/i,"")
+    .replace(/^["“]|["”]$/g,"").replace(/^\s*[-*]\s+/gm,"")
+    .replace(/\*\*([^*]+)\*\*/g,"$1").trim();
+}
+
+// Delegate exact mechanical counting to code, not probabilistic token sampling.
+// This handles any harmless literal token and ordinary spoken number, not a
+// prewritten response to a particular test. All other dialogue goes to the LLM.
+const units=['zero','one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve','thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen'];
+const tens=['','','twenty','thirty','forty','fifty','sixty','seventy','eighty','ninety'];
+function countOf(raw){
+ if(/^\d+$/.test(raw))return Number(raw);
+ let result=0,group=0;for(const part of raw.toLowerCase().split(/[ -]+/)){if(part==='and')continue;const u=units.indexOf(part),t=tens.indexOf(part);if(u>=0)group+=u;else if(t>=2)group+=t*10;else if(part==='hundred')group=(group||1)*100;else return NaN;}return result+group;
+}
+export function literalRepeat(text){
+ const m=String(text||'').trim().match(/^(?:(?:can|could|would|will) you\s+|please\s+)?(?:say|repeat)\s+(?:the word\s+)?["“']?([\p{L}\p{N}][\p{L}\p{N}'’-]{0,40})["”']?\s+(?:exactly\s+)?(\d+|[a-z]+(?:[ -][a-z]+){0,4})\s+times[.!?]?$/iu);
+ if(!m)return null;
+ const n=countOf(m[2]);if(!Number.isInteger(n)||n<1||n>500)return null;
+ return Array(n).fill(m[1]).join(' ')+'.';
+}
+
+export function outputBudget(history){
+  const latest=String([...history].reverse().find(x=>x?.role==='user')?.content||'');
+  const extended=/\b(?:seconds?|minutes?|longer|more (?:detail|depth)|in depth|detailed|story|song|poem|exercise|essay|explain|repeat|recite|\d+\s*(?:words?|times?))\b/i.test(latest);
+  return extended?1400:640;
 }
 
 // Warm the existing free model once per page/session. This is a fixed,
@@ -44,16 +57,19 @@ export function warmFreeAI(){
  return warmJob;
 }
 export async function emilyReply(history, signal){
+  if(signal?.aborted)throw new DOMException("Cancelled","AbortError");
+  const exact=literalRepeat([...history].reverse().find(x=>x?.role==='user')?.content);
+  if(exact)return exact;
   if(hostedCooldown())throw Error('AI 429 · free provider cooldown');
   const messages=[
     {role:"system", content:system},
     ...history.filter(item=>item&&(item.role==="user"||item.role==="assistant")&&item.content).slice(-16).map(item=>({
       role:item.role,
-      content:String(item.content).slice(0,800)
+      content:String(item.content).slice(0,6000)
     }))
   ]
   const controller=new AbortController()
-  const timer=setTimeout(()=>controller.abort(),14000)
+  const timer=setTimeout(()=>controller.abort(),outputBudget(history)>640?26000:18000)
   const stop=()=>controller.abort()
   signal?.addEventListener?.("abort", stop, {once:true})
   if(signal?.aborted)controller.abort()
@@ -65,8 +81,8 @@ export async function emilyReply(history, signal){
       body:JSON.stringify({
         model,
         messages,
-        max_tokens:76,
-        temperature:0.7,
+        max_tokens:outputBudget(history),
+        temperature:0.65,
         reasoning:{enabled:false},
         include_reasoning:false
       })

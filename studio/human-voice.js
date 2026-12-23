@@ -10,7 +10,7 @@ function cache(key,clip){
   while(cacheBytes>MAX_CACHE_BYTES&&memory.size){const k=memory.keys().next().value;cacheBytes-=memory.get(k).samples.byteLength;memory.delete(k)}
   return clip;
 }
-export function normalizeSpeech(text){
+export function normalizeSpeech(text,maxChars=500){
  let line=String(text||"")
     .replace(/<[^>]+>/g," ")
     .replace(/&/g," and ")
@@ -18,7 +18,7 @@ export function normalizeSpeech(text){
     .replace(/\b(?:Dr|Mr|Mrs|Ms)\./gi,match=>match.replace(".",""))
     .replace(/\b(\d+(?:\.\d+)?)\s*%/g,"$1 percent")
     .replace(/\$(\d+(?:\.\d+)?)/g,"$1 dollars")
-    .replace(/\s+/g," ").trim().slice(0,500);
+    .replace(/\s+/g," ").trim().slice(0,maxChars);
  if(line&&!/[.!?]$/.test(line))line+=".";
  return line;
 }
@@ -35,6 +35,20 @@ export function sentencesOf(text){
    grouped.push(phrase);
  }
  return grouped.length?grouped:[line].filter(Boolean);
+}
+// Free conversation may contain a story, song or a deliberately long answer.
+// Split before any per-clip cap. Every word reaches the same neural engine.
+export function freeSpeechChunks(text){
+ const full=normalizeSpeech(text,Infinity);
+ if(full==='Hello, this is Emily. How can I help you?')return sentencesOf(full);
+ const words=full.split(/\s+/).filter(Boolean);const chunks=[];let chunk='';
+ for(const word of words){
+   if(chunk&&(chunk.length+word.length>165||(/[.!?]$/.test(chunk)&&chunk.length>=62))){chunks.push(chunk);chunk=''}
+   // Extremely long tokens are rare (URLs) but cannot silently disappear.
+   if(word.length>400){if(chunk){chunks.push(chunk);chunk=''};for(let i=0;i<word.length;i+=160)chunks.push(word.slice(i,i+160));continue}
+   chunk+=(chunk?' ':'')+word;
+ }
+ if(chunk)chunks.push(chunk);return chunks;
 }
 export function humanVoiceState(){return {ready,busy,warming:!!warming,retryAt,lastError}}
 function normalizePCM(clip){

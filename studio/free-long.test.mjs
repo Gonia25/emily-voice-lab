@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import {spoken,outputBudget,emilyReply,literalRepeat} from './talk.js';
+import {freeSpeechChunks} from './human-voice.js';
+const words=Array.from({length:200},(_,i)=>'word'+i).join(' ')+'.';
+const many='One sentence. Two sentences. Three sentences. Four sentences. Five sentences.';
+assert.equal(spoken(many),many);assert.equal(spoken(words),words);assert.equal(freeSpeechChunks(words).join(' '),words);
+assert.equal(literalRepeat('Can you say the word peanut one hundred times?').match(/peanut/g).length,100);
+assert.equal(literalRepeat('Repeat pineapple exactly 25 times.').match(/pineapple/g).length,25);
+assert.equal(literalRepeat('Repeat your last answer twice'),null);
+const repeated=Array(100).fill('peanut').join(' ')+'.';assert.equal(freeSpeechChunks(repeated).join(' '),repeated);
+assert(freeSpeechChunks(words).every(x=>x.length<=165));assert.equal(outputBudget([{role:'user',content:'Write a 200 word poem.'}]),1400);assert(outputBudget([{role:'user',content:'Hello'}])>=500);
+let request;
+globalThis.fetch=async (url,options)=>{request=JSON.parse(options.body);return {ok:true,json:async()=>({choices:[{message:{content:words}}]})}};
+assert.equal(await emilyReply([{role:'user',content:'Write 200 words.'}]),words);assert.equal(request.max_tokens,1400);assert(request.messages[0].content.includes('every part'));
+console.log('Free Talk length, exact repetition, no speech truncation, request budget verified.');

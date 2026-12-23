@@ -3,7 +3,7 @@ import * as score from './lib/live.mjs';
 import {goalTurn} from './goal-turn.js?v=20';
 import {connectPair} from './pair-engine.js';
 import {connectCloud} from './cloud-engine.js';
-import {emilyReply,warmFreeAI} from './studio/talk.js?v=23';
+import {emilyReply,warmFreeAI} from './studio/talk.js?v=27';
 const objectiveTrial=true;
 import {normalize,scriptedText} from './engine.js';
 import {isStop,normalized} from './pathway-policy.js';
@@ -22,7 +22,7 @@ import {IncrementalASR} from './stream-asr.js?v=24';
 import {BrowserSpeech} from './browser-speech.js?v=25';
 import {TurnBook,bounded} from './turn-book.js?v=26';
 import * as voice from './neural-emily.js';
-import {speakHuman,sentencesOf,humanVoiceState,warmHumanVoice,releaseHumanVoice} from './studio/human-voice.js?v=25';
+import {speakHuman,sentencesOf,freeSpeechChunks,humanVoiceState,warmHumanVoice,releaseHumanVoice} from './studio/human-voice.js?v=27';
 const $=id=>document.getElementById(id),now=()=>performance.now();
 const speech=window.speechSynthesis;
 // A voice must be genuinely neural or an explicitly high-quality installed voice.
@@ -697,7 +697,7 @@ function device(j){
   if(hints){score.nativeHints(u,hints);j.delivery=' · '+j.preset+' · device hints only'}
   const attempt=j.voiceAttempt=(j.voiceAttempt||0)+1;
   const current=()=>alive(j)&&output===j&&j.voiceAttempt===attempt;
-  j.via='device';j.duration=Math.min(65000,Math.max(6500,j.line.length*110/j.rate));
+  j.via='device';j.duration=Math.min(240000,Math.max(6500,j.line.length*110/j.rate));
   j.scheduled=true;phase();book.phase(j,'scheduled',5500,'noStart','device');
   u.onstart=()=>{if(current())audible(j,now())};
   u.onend=()=>{if(current())j.signalAt?completed(j):book.finish(j,'unavailable')};
@@ -735,7 +735,7 @@ async function speak(j){
   prepare();status('Preparing Emily’s voice…','Your microphone stays available.');
   try{
     await audio.unlock();
-    const parts=!freeTalk&&(j.preset!=='original'||j.interpret)?[j.line]:sentencesOf(j.line);if(!parts.length)throw Error('Empty voice reply');
+    const parts=freeTalk?freeSpeechChunks(j.line):(j.preset!=='original'||j.interpret)?[j.line]:sentencesOf(j.line);if(!parts.length)throw Error('Empty voice reply');
     const synth=part=>speakHuman(part,'af_heart',{signal,timeoutMs:44000,allowWarm:true});
     // Rendering the next sentence while the first plays avoids waiting for a full reply.
     let upcoming=synth(parts[0]).then(clip=>({clip}),error=>({error}));
@@ -776,7 +776,7 @@ async function submit(utterance,j){
   if(!alive(j))return;
   if(output&&j.overlap&&output===j.speaker)output.barged=true;
   stopOutput();foreground=j;phase();
-  book.phase(j,'route',freeTalk?22000:Math.max(1,j.replyBy-now()-400),'noRoute');
+  book.phase(j,'route',freeTalk?32000:Math.max(1,j.replyBy-now()-400),'noRoute');
   j.utterance=utterance;j.userMessage=bubble('user',utterance);status('Emily thinking…','Choosing a response within the pathway.');controls();
   if(freeTalk){
     status('Emily thinking…','Answering you. No script.');
