@@ -3,6 +3,7 @@ import {decide,normalized} from './pathway-policy.js'
 import {fallbackTurn,resolveTurn} from './fast-turn.js'
 import {creativityValue} from './creative-turn.js'
 import {admission} from './turn-admission.js'
+import {contractQuestion,knowledgeAnswer,reviewAdvance} from './studio/policy.js'
 export const goals={
 1:'Find out which vehicle they chose.',2:'Explore their ownership experience.',3:'Reflect what worked or went wrong.',4:'Explore a single improvement.',
 6:'Reflect that they are still looking.',7:'Explore the vehicle requirement or obstacle to their purchase. Focus on how they would use the vehicle.',8:'Find the practical vehicle requirement their search has not met. Ask about a specific aspect of their concern.',9:'Explore a next step if they found the right fit.',
@@ -169,13 +170,31 @@ export async function goalTurn(i){
  if(gate==='role-question')return result(hold(i,'This is Emily with Willowbrook Chrysler. I’m calling about your earlier vehicle inquiry.','Caller wonders why Emily is calling'),'protected','role-question')
  if(gate&&(!asks.test(t)||['off-topic','appointment-unclear'].includes(gate))){
    const count=(i.practice?.dialogue?.repairCount||0)+1;
+   const asked=source!==0?contractQuestion(source):''
    let line=gate==='off-topic'&&count>=2?'Of course. We can leave that there.':
       gate==='uncertain'&&source===43?'Just so I’m clear, did you end up getting a vehicle, or are you still looking?':
+      asked && ['unclear','uncertain','appointment-unclear'].includes(gate)?asked:
       gate==='appointment-unclear'?'Sorry, could you say that another way?':
       count%2?'Sorry, could you say that another way?':'Sorry, I missed that. What were you saying?';
    const tr=hold(i,line,gate);
    tr.practice.dialogue={...(i.practice?.dialogue||{}),repairCount:count};
    return result(tr,'protected',gate)
+ }
+ if(asks.test(t) && source!==0){
+  const known=knowledgeAnswer(i.utterance)
+  if(known){
+   const tr=hold(i, known.line, 'Knowledge · '+known.title)
+   tr.practice.dialogue=remember(i,t)
+   return result(tr,'protected','knowledge')
+  }
+ }
+ if(!gate){
+  const review=reviewAdvance({source, utterance:i.utterance, selected:s})
+  if(review?.action==='hold'){
+   const tr=hold(i, review.line, review.why)
+   tr.practice.dialogue={...(i.practice?.dialogue||{}), repairCount:(i.practice?.dialogue?.repairCount||0)+1, missing:review.missing}
+   return result(tr,'protected',review.why)
+  }
  }
  if(!pct)return result(await resolveTurn({...i,strictScript:true,complete:undefined}),'script','zero')
  const mem=remember(i,t)
@@ -205,6 +224,9 @@ export async function goalTurn(i){
   turn=fallbackTurn(i)
   if(plan.codes?.length&&turn.selected.key==='0')reason='clarify'
  }
+ // Under the script-first lean, a completed answer keeps the recorded line.
+ // Generative wording is for a missing answer or a real side question.
+ if(!reason && pct<55) return result(turn,'protected','script-first')
  const target=turn.selected.node.index
  if(!goals[target]||turn.stop||turn.practice?.offer?.response===turn.response||turn.selected.line&&!reason)
   return result(turn,'protected','fixed')

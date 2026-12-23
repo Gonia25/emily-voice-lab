@@ -1,6 +1,6 @@
 import {conditionNeural} from './acoustic/safety.mjs';
 import * as score from './lib/live.mjs';
-import {goalTurn} from './goal-turn.js?v=15';
+import {goalTurn} from './goal-turn.js?v=16';
 import {connectPair} from './pair-engine.js';
 import {connectCloud} from './cloud-engine.js';
 const objectiveTrial=true;
@@ -45,7 +45,7 @@ const creativity=()=>creativityValue($('creativity').value);
 function creativeUI(){
   const v=creativity();$('creativity-value').textContent=v+'%';
   if(objectiveTrial){
-    const label=!v?'Exact pathway':v<40?'Goal wording':v<75?'Respond and return':'Explore the concern';
+    const label=!v?'Exact pathway':v<40?'Script first · generative lean':v<75?'Respond and return':'Explore the concern';
     $('creativity').setAttribute?.('aria-valuetext',v+'% · '+label);
     $('creativity-status').textContent=label+' · '+(!v?'AI off':engine?.ready?'Model ready':engineLoading||preparing?'Loading · recorded lines until it finishes':'Recorded lines until you prepare this model in Settings.')+'.';
     return
@@ -277,6 +277,7 @@ function livePartial(text,meta){
     if(line){j.speculated=true;speculation?.abort();speculation=new AbortController();preload(line,selected.node.name,j.alternate,speculation.signal)}
   }
   if(j.overlap&&j.speaker===output&&output&&!j.barge){
+    if(window.EmilyStudio?.blockInterrupt?.(node)) return;
     if(overlap(j,text,true)==='yield'&&!output.close){
       j.barge=true;output.barged=true;stopOutput();status('Listening…','Go ahead. I heard you interrupt.');
     }else if(j.stable&&j.voicedMs>350&&!j.echoLikely&&$('duck').checked)audio.duck?.(true);
@@ -640,6 +641,7 @@ async function submit(utterance,j){
     if(['generated','assisted'].includes(turn.creativeState)&&!score.isPlain(turn.response)){const safe=await goalTurn({...input,complete:undefined});turn={...safe,creativeState:'rejected'};j.neutral=true;}
     if(turn.mode.includes('fallback')&&!j.fallback)book.mark(j,'fallback','script');
     practice=turn.practice;node=turn.selected.node;j.repeat=turn.selected.repeat||turn.selected.replay;
+    try{window.dispatchEvent(new CustomEvent('emily-turn',{detail:{utterance, from:input.node?.name, to:turn.selected?.node?.name, why:turn.selected?.why||turn.basis, creative:turn.creativeState, held:turn.selected?.node===input.node}}))}catch{}
     displayPath(node,turn.mode);
     const via=turn.mode.startsWith('ai-')?'model':turn.mode==='exact'?'exact':'script';
     book.mark(j,'route',via);
@@ -830,7 +832,16 @@ $('assets').onchange=()=>{
   controls();
 };
 $('pace').onchange=controls;
-try{const saved=globalThis.localStorage?.getItem('emily.creativity');if(saved!==null&&saved!==undefined)$('creativity').value=String(creativityValue(saved))}catch{}
+try{
+  if(!globalThis.localStorage?.getItem('emily.wordingDefault')){
+    $('creativity').value='36';
+    globalThis.localStorage?.setItem('emily.creativity','36');
+    globalThis.localStorage?.setItem('emily.wordingDefault','script-lean');
+  }else{
+    const saved=globalThis.localStorage?.getItem('emily.creativity');
+    if(saved!==null&&saved!==undefined)$('creativity').value=String(creativityValue(saved));
+  }
+}catch{}
 $('creativity').oninput=()=>{try{globalThis.localStorage?.setItem('emily.creativity',String(creativity()))}catch{};storageNotice();creativeUI()};
 $('creativity').onchange=()=>{if(!objectiveTrial&&!mobileSafe&&active&&creativity()>0&&streaming.ready&&!preparing&&$('model').value!=='script')void warmAI($('model').value,false);controls()};
 
