@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import {endpointMs,assessOverlap} from '../turn-flow.js';
+const ordinary=endpointMs({text:'What is your name?',stable:true,patient:true,voicedMs:850});
+const answer=endpointMs({text:'Yes.',stable:true,patient:true,questionExpected:true,voicedMs:250});
+const unfinished=endpointMs({text:'I think',stable:true,patient:true,voicedMs:350});
+assert(ordinary>=500&&ordinary<=750);assert(answer>=500&&answer<=650);assert(unfinished>=1100);
+assert.equal(assessOverlap({text:'Mm-hmm',overlap:true,voicedMs:350,elapsedMs:450,speakerText:'I can help you with that. Tell me what you are looking for.'}),'acknowledgment');
+assert.equal(assessOverlap({text:'Wait, I meant something different.',overlap:true,voicedMs:450,stable:true,partial:true,independentSpeech:true,speakerText:'I can help you with that.'}),'yield');
+assert.equal(assessOverlap({text:'I can help you with that.',overlap:true,voicedMs:800,echoLikely:true,speakerText:'I can help you with that.'}),'acknowledgment');
+console.log({ordinary,answer,unfinished,pass:6});

@@ -1,136 +1,103 @@
-const VOICES=new Set(["af_heart","af_bella","bf_emma","bf_isabella"])
-const workerSource=`
-import { KokoroTTS } from "https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/+esm"
-let tts
-self.onmessage=async (event)=>{
-  const {id,text,voice}=event.data||{}
-  try{
-    if(!tts){
-      tts=await KokoroTTS.from_pretrained("onnx-community/Kokoro-82M-v1.0-ONNX",{dtype:"q8",device:"wasm"})
-    }
-    const clip=await tts.generate(text,{voice,speed:0.94})
-    const raw=clip&&clip.audio
-    const audio=raw instanceof Float32Array?raw.slice():Float32Array.from(raw||[])
-    self.postMessage({id,audio,rate:clip&&clip.sampling_rate||24000},[audio.buffer])
-  }catch(error){
-    self.postMessage({id,error:String(error&&error.message||error)})
-  }
+import { freeGreeting } from "./free-greeting.js?v=21";
+const VOICES=new Set(["af_heart","af_bella","bf_emma","bf_isabella"]);
+let worker=null,ready=false,warming=null,busy=false,nextId=0,retryAt=0;
+const pending=new Map(),WARM_MS=180000,MAX_CACHE_BYTES=4*1024*1024;
+const memory=new Map();let cacheBytes=0;
+const now=()=>Date.now();
+function cache(key,clip){
+  if(memory.has(key)){cacheBytes-=memory.get(key).samples.byteLength;memory.delete(key)}
+  cacheBytes+=clip.samples.byteLength;memory.set(key,clip);
+  while(cacheBytes>MAX_CACHE_BYTES&&memory.size){const k=memory.keys().next().value;cacheBytes-=memory.get(k).samples.byteLength;memory.delete(k)}
+  return clip;
 }
-`
-let worker=null
-let workerFailed=false
-let local=null
-let localLoad=null
-let chain=Promise.resolve()
-let nextId=1
-const pending=new Map()
-
 export function normalizeSpeech(text){
-  let line=String(text||"")
+ let line=String(text||"")
     .replace(/<[^>]+>/g," ")
     .replace(/&/g," and ")
     .replace(/\s*\.{3,}\s*/g,", ")
-    .replace(/\b(?:Dr|Mr|Mrs|Ms)\./gi, match=>match.replace(".",""))
+    .replace(/\b(?:Dr|Mr|Mrs|Ms)\./gi,match=>match.replace(".",""))
     .replace(/\b(\d+(?:\.\d+)?)\s*%/g,"$1 percent")
     .replace(/\$(\d+(?:\.\d+)?)/g,"$1 dollars")
-    .replace(/\s+/g," ")
-    .trim()
-  if(line && !/[.!?]$/.test(line)) line+="."
-  return line.slice(0,500)
+    .replace(/\s+/g," ").trim().slice(0,500);
+ if(line&&!/[.!?]$/.test(line))line+=".";
+ return line;
 }
-
 export function sentencesOf(text){
-  const line=normalizeSpeech(text)
-  const parts=line.split(/(?<=[.!?])\s+/).map(part=>part.trim()).filter(part=>part.length>1)
-  return parts.length?parts:[line].filter(Boolean)
+ const line=normalizeSpeech(text);
+ const parts=line.split(/(?<=[.!?])\s+/).map(part=>part.trim()).filter(part=>part.length>1);
+ return parts.length?parts:[line].filter(Boolean);
 }
-
-function level(samples){
-  const data=samples instanceof Float32Array?samples:Float32Array.from(samples||[])
-  let peak=0
-  for(let i=0;i<data.length;i++){
-    const value=data[i]
-    if(!Number.isFinite(value)) data[i]=0
-    else peak=Math.max(peak, Math.abs(value))
-  }
-  if(peak>0 && peak<0.45){
-    const gain=0.7/peak
-    for(let i=0;i<data.length;i++) data[i]=Math.max(-1, Math.min(1, data[i]*gain))
-  }
-  return data
+export function humanVoiceState(){return {ready,busy,warming:!!warming,retryAt}}
+function normalizePCM(clip){
+ const samples=clip?.samples instanceof Float32Array?clip.samples:Float32Array.from(clip?.samples||[]);
+ const sampleRate=Number(clip?.sampleRate);
+ if(!samples.length||!Number.isFinite(sampleRate)||sampleRate<8000||sampleRate>96000)throw Error("Empty or invalid neural voice");
+ let peak=0,sum=0;
+ for(let i=0;i<samples.length;i++){if(!Number.isFinite(samples[i]))samples[i]=0;peak=Math.max(peak,Math.abs(samples[i]));sum+=samples[i]*samples[i]}
+ if(peak<.0005||Math.sqrt(sum/samples.length)<.0001)throw Error("Silent neural voice");
+ if(peak<.45){const gain=Math.min(4,.7/peak);for(let i=0;i<samples.length;i++)samples[i]=Math.max(-1,Math.min(1,samples[i]*gain))}
+ return {samples,sampleRate,source:"neural"};
 }
-
-function bootWorker(){
-  if(worker||workerFailed||typeof Worker==="undefined") return worker
-  try{
-    const url=URL.createObjectURL(new Blob([workerSource],{type:"text/javascript"}))
-    worker=new Worker(url,{type:"module"})
-    worker.onmessage=(event)=>{
-      const job=pending.get(event.data?.id)
-      if(!job) return
-      pending.delete(event.data.id)
-      if(event.data.error) job.reject(Error(event.data.error))
-      else job.resolve({samples:level(event.data.audio), sampleRate:event.data.rate||24000})
-    }
-    worker.onerror=()=>{
-      workerFailed=true
-      for(const job of pending.values()) job.reject(Error("Voice worker failed"))
-      pending.clear()
-      worker=null
-    }
-  }catch{
-    workerFailed=true
-    worker=null
-  }
-  return worker
+function dispose(reason="Voice worker stopped",cooldown=10000){
+ const old=worker;worker=null;ready=false;warming=null;busy=false;retryAt=now()+cooldown;
+ for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error(reason))}
+ pending.clear();old?.terminate();
 }
-
-async function localGenerate(text, voice){
-  if(!local){
-    if(!localLoad){
-      localLoad=import("https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/+esm").then(async ({KokoroTTS})=>{
-        local=await KokoroTTS.from_pretrained("onnx-community/Kokoro-82M-v1.0-ONNX",{dtype:"q8",device:"wasm"})
-        return local
-      }).catch(error=>{localLoad=null;throw error})
-    }
-    await localLoad
-  }
-  const clip=await local.generate(text,{voice,speed:0.94})
-  return {samples:level(clip?.audio), sampleRate:clip?.sampling_rate||24000}
+export function releaseHumanVoice(){dispose("Voice released",0)}
+function boot(){
+ if(worker)return worker;
+ if(typeof Worker==="undefined")throw Error("Neural worker unavailable");
+ const w=new Worker(new URL("./human-voice-worker.js?v=21",import.meta.url),{type:"module"});
+ worker=w;
+ w.onmessage=({data})=>{
+   if(worker!==w)return;
+   const p=pending.get(data?.id);if(!p)return;
+   if(data.progress){p.progress?.(data.progress);return}
+   pending.delete(data.id);clearTimeout(p.timer);
+   if(data.error){p.reject(Error(data.error));if(p.kind==="prepare")dispose("Voice setup failed");return}
+   if(p.kind==="prepare")ready=true;
+   p.resolve(data.result);
+ };
+ w.onerror=w.onmessageerror=e=>{e.preventDefault?.();if(worker===w)dispose("Voice worker failed")};
+ return w;
 }
-
-function generate(text, voice, signal){
-  const run=chain.then(async()=>{
-    if(signal?.aborted) throw new DOMException("Cancelled","AbortError")
-    const active=bootWorker()
-    if(!active) return localGenerate(text, voice)
-    const id=nextId++
-    const done=new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>{pending.delete(id);reject(Error("Voice took too long"))},28000)
-      pending.set(id,{resolve:(value)=>{clearTimeout(timer);resolve(value)},reject:(error)=>{clearTimeout(timer);reject(error)}})
-    })
-    active.postMessage({id,text,voice})
-    try{return await done}
-    catch(error){
-      if(signal?.aborted) throw error
-      workerFailed=true
-      return localGenerate(text, voice)
-    }
-  })
-  chain=run.then(()=>{},()=>{})
-  return run
+function request(kind,args,timeout,progress){
+ const w=boot(),id=++nextId;
+ return new Promise((resolve,reject)=>{
+  const timer=setTimeout(()=>{if(pending.has(id))dispose(kind==="prepare"?"Voice setup took too long":"Voice synthesis deadline",kind==="prepare"?30000:60000)},timeout);
+  pending.set(id,{kind,resolve,reject,progress,timer});
+  try{w.postMessage({id,kind,...args})}catch{dispose("Voice worker rejected job")}
+ });
 }
-
 export function warmHumanVoice(onStatus){
-  onStatus?.("Loading a human voice. First time only.")
-  return generate("Hello.", "af_heart").then(()=>onStatus?.("Human voice ready."))
+ if(ready){onStatus?.("Human voice ready.");return Promise.resolve(true)}
+ if(warming)return warming;
+ if(now()<retryAt)return Promise.resolve(false);
+ onStatus?.("Human voice loading in background. Device voice remains available.");
+ let task;
+ try{task=request("prepare",{allowDownload:true},WARM_MS,p=>onStatus?.(p.text||"Loading voice…")).then(()=>{onStatus?.("Human voice ready.");return true}).catch(()=>{onStatus?.("Human voice not ready. Backup voice available.");return false}).finally(()=>{if(warming===task)warming=null});warming=task}
+ catch{retryAt=now()+30000;return Promise.resolve(false)}
+ return task;
 }
-
-export async function speakHuman(text, voiceId){
-  const voice=VOICES.has(voiceId)?voiceId:"af_heart"
-  const line=normalizeSpeech(text)
-  if(!line) throw Error("Nothing to say")
-  const clip=await generate(line, voice)
-  if(!clip?.samples?.length) throw Error("Empty voice")
-  return clip
+function abortable(task,signal){
+ if(!signal)return task;
+ if(signal.aborted)return Promise.reject(new DOMException("Cancelled","AbortError"));
+ return new Promise((resolve,reject)=>{
+  const abort=()=>{signal.removeEventListener("abort",abort);reject(new DOMException("Cancelled","AbortError"))};
+  signal.addEventListener("abort",abort,{once:true});
+  task.then(x=>{signal.removeEventListener("abort",abort);resolve(x)},e=>{signal.removeEventListener("abort",abort);reject(e)})
+ });
+}
+export async function speakHuman(text,voiceId,{signal,timeoutMs=2800,onStatus,allowWarm=true}={}){
+ const voice=VOICES.has(voiceId)?voiceId:"af_heart",line=normalizeSpeech(text);
+ if(!line)throw Error("Nothing to say");
+ if(signal?.aborted)throw new DOMException("Cancelled","AbortError");
+ const key=voice+"|"+line;
+ if(memory.has(key))return memory.get(key);
+ const cached=freeGreeting(line);if(cached&&(!ready||voice==="af_heart")){if(allowWarm)void warmHumanVoice(onStatus);return cached;}
+ if(!ready){if(allowWarm)void warmHumanVoice(onStatus);throw Error("Neural voice warming; use audible backup")}
+ if(busy)throw Error("Neural voice busy; use audible backup");
+ busy=true;
+ const job=request("generate",{text:line,voice},Math.max(300,Math.min(6000,timeoutMs))).then(normalizePCM).then(clip=>cache(key,clip)).finally(()=>{busy=false});
+ return abortable(job,signal);
 }

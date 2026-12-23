@@ -388,8 +388,14 @@ export class AudioLab{
   if(at-this.healthySince>5000)this.repairCount=0;
   const first=packet.frame;
   if(Number.isFinite(first)&&this.nextFrame!=null&&first!==this.nextFrame){
-   this._health('gap','Discontinuous microphone samples');
-   this.duplex?.setMuted(true);this.duplex?.setMuted(false);this._resetPipeline();
+   // A short worklet scheduling gap is not a new conversation or silence.
+   // Preserve the live ASR segment; only reset after a genuine long break.
+   const missing=first-this.nextFrame;
+   if(missing<0)return;
+   if(missing>rate*.5){
+    this._health('gap','Microphone audio gap exceeded 500 ms');
+    this.duplex?.setMuted(true);this.duplex?.setMuted(false);this._resetPipeline();
+   }
   }
   this.nextFrame=Number.isFinite(first)?first+f.length:null;
   this.onFrame({generation:id,samples:f.length,at,frame:first,first:firstPacket});

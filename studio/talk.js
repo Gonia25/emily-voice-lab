@@ -2,7 +2,7 @@ const endpoint="https://ai-gateway.kilo.ai/api/v1/chat/completions"
 const model="nvidia/nemotron-3.5-lightning:free"
 const system=`You are Emily, live on a phone call. You are not reading a script.
 The call opened with exactly: "Hello, this is Emily. How can I help you?"
-Write the way a person talks. Use contractions. Use a comma where you would breathe, and a question mark when you are asking. No ellipses, no stage directions, no lists.
+Write the way a person talks. Prefer one concise, complete sentence, normally 8–22 words; a second only when useful. Answer directly, no filler. Use contractions. Use a comma where you would breathe, and a question mark when you are asking. No ellipses, no stage directions, no lists.
 Answer what they actually asked, including general questions. Do not drag them back to a car script unless they brought up a vehicle.
 Never say you missed it. Never ask them to say something another way unless their message is empty.
 Do not invent prices, approvals, appointments, stock, or promises.
@@ -13,6 +13,7 @@ function spoken(text){
   let line=String(text||"").replace(/<think>[\s\S]*?<\/think>/gi,"").replace(/^Emily:\s*/i,"").trim()
   line=line.replace(/^["“]|["”]$/g,"").trim()
   if(!line) return ""
+  if((line.match(/"/g)||[]).length%2)line=line.replace(/"/g,"")
   const parts=line.split(/(?<=[.!?])\s+/).filter(Boolean).slice(0,2)
   line=parts.join(" ")
   if(!/[.!?]$/.test(line)) line+="."
@@ -32,6 +33,7 @@ export async function emilyReply(history, signal){
   const timer=setTimeout(()=>controller.abort(),14000)
   const stop=()=>controller.abort()
   signal?.addEventListener?.("abort", stop, {once:true})
+  if(signal?.aborted)controller.abort()
   try{
     const response=await fetch(endpoint,{
       method:"POST",
@@ -40,7 +42,7 @@ export async function emilyReply(history, signal){
       body:JSON.stringify({
         model,
         messages,
-        max_tokens:180,
+        max_tokens:76,
         temperature:0.7,
         reasoning:{enabled:false},
         include_reasoning:false

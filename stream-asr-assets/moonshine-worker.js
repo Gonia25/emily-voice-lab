@@ -117,6 +117,13 @@ var h={NONE:0,UNKNOWN:-1,INVALID_HANDLE:-2,INVALID_ARGUMENT:-3,BUSY:-4};class p 
   try{
    if(type==='load'){await initialize(msg);return}
    if(type==='cancel'){release(serial);return}
+   if(type==='batch'){
+    if(!network||!msg.samples?.length){post('batch-error',{message:'Speech model unavailable'});return}
+    try{const result=network.transcribe(msg.samples,{sampleRate:16000});
+      post('batch-final',{text:(result?.lines||[]).map(line=>line.text).join(' ').trim()});
+    }catch(e){post('batch-error',{message:String(e.message||e)})}
+    return;
+   }
    if(type==='start'){
     if(!network)throw Error('Speech model unavailable');
     release(serial);

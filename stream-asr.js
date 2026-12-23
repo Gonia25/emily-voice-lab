@@ -8,7 +8,7 @@ export class IncrementalASR{
   workerFactory=null,model='tiny',preferSingleThread=false,allowDownload=true}={}){
   Object.assign(this,{onPartial,onFinal,onSpeechStart,onError,onHealth,workerFactory,model,preferSingleThread,allowDownload});
   this.worker=null;this.ready=false;this.preparePromise=null;this.runtime=null;
-  this.segments=new Map;this.latestId=null;this.counter=0;this.serial=0;this.generation=0;
+  this.segments=new Map;this.batches=new Map;this.latestId=null;this.counter=0;this.serial=0;this.generation=0;
  }
  get backend(){return this.ready?'moonshine-tiny-streaming':'pending'}
  _health(kind,reason,fields={}){this.onHealth({kind,reason,generation:this.generation,...fields})}
@@ -16,13 +16,14 @@ export class IncrementalASR{
   ++this.generation;
   try{this.worker?.terminate()}catch{}
   this.worker=null;this.ready=false;this.runtime=null;
+  for(const p of this.batches.values()){clearTimeout(p.timer);p.reject(Error('Speech worker was replaced'))}this.batches.clear();
  }
  _spawn(single){
   this._dispose();
   const generation=this.generation;
   this.single=single;
   try{
-   const w=this.worker=this.workerFactory?this.workerFactory():new Worker(new URL('moonshine-worker.js',ASSETS),{type:'module'});
+   const w=this.worker=this.workerFactory?this.workerFactory():new Worker(new URL('moonshine-worker.js?v=21',ASSETS),{type:'module'});
    w.onmessage=e=>{if(generation===this.generation)this._message(e.data)};
    w.onerror=e=>{
     e.preventDefault?.();
@@ -65,6 +66,13 @@ export class IncrementalASR{
   catch(e){this._fail(e,false)}
  }
  _message(m){
+  if(m.type==='batch-final'||m.type==='batch-error'){
+   const p=this.batches.get(m.id);if(!p)return;
+   this.batches.delete(m.id);clearTimeout(p.timer);
+   if(m.type==='batch-error')p.reject(Error(m.message||'Whole speech decode failed'));
+   else{this.finalTimeouts=0;p.resolve(String(m.text||'').trim())}
+   return;
+  }
   if(m.type==='progress'){
    this.progress?.({...m,status:'progress',progress:100*m.fraction,backend:'moonshine'});
    return;
@@ -105,7 +113,7 @@ export class IncrementalASR{
   }else if(m.type==='stopped'){
    if(s.partial){this._settle(s,failure('Speech ended before final confirmation','UnconfirmedTextError'));return}
    const text=[...s.complete.values()].join(' ').trim();
-   this._settle(s,null,text);
+   this.finalTimeouts=0;this._settle(s,null,text);
    this.onFinal(text,{id:s.id,backend:'moonshine'});
   }
  }
@@ -171,8 +179,14 @@ export class IncrementalASR{
    // Ingest receipts do not certify that the final decoder returned. Fail
    // the loaded generation even if every sample was accepted. A queued
    // utterance expiring during initial load must not kill that preparation.
-   if(s.started&&this.worker&&this.ready)this._fail(err,false);
-   else this.cancel(id,err);
+   if(s.started&&this.worker&&this.ready){
+    // A slow end-of-utterance decode is a failed segment, not a dead
+    // recognizer. Cancel this segment while preserving the loaded model.
+    // The second consecutive true timeout still repairs the worker.
+    this.finalTimeouts=(this.finalTimeouts||0)+1;
+    if(this.finalTimeouts>=2){this.finalTimeouts=0;this._fail(err,false)}
+    else {this._health('segment-timeout','Speech finalization timed out',{id});this.cancel(id,err)}
+   }else this.cancel(id,err);
   },Math.max(1,timeoutMs));
   this._pump(s);
   return s.promise;
@@ -188,6 +202,15 @@ export class IncrementalASR{
   const s=this.segments.get(id);if(!s)return;
   this._settle(s,reason);
   if(s.started&&this.worker)this._send(s,'cancel');
+ }
+ transcribeWhole(data,{timeoutMs=3500}={}){
+  if(!this.ready||!this.worker||!data?.length)return Promise.reject(Error('Speech model unavailable'));
+  const samples=Float32Array.from(data),id='batch-'+(++this.serial);
+  return new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>{this.batches.delete(id);reject(failure('Whole speech decode timed out','TimeoutError'))},timeoutMs);
+    this.batches.set(id,{resolve,reject,timer});
+    try{this.worker.postMessage({type:'batch',id,serial:id,samples},[samples.buffer])}catch(e){clearTimeout(timer);this.batches.delete(id);reject(e)}
+  });
  }
  cancelAll(){for(const id of this.segments.keys())this.cancel(id)}
  close(){

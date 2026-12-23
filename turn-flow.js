@@ -21,7 +21,9 @@ export function assessOverlap({
  const remaining=speakerEndedAt-onsetAt;
  const nearEnd=speakerEndedAt>0&&onsetAt>0&&remaining>=0&&remaining<=280;
  const answered=nearEnd&&(questionExpected||/\?\s*$/.test(heard));
- const question=/\?\s*$/.test(text)||/^(who|what|where|when|why|how|could|can|would)\b/.test(normalized);
+ // ASR frequently guesses punctuation; a one-word acknowledgment is not
+ // a question merely because the recognizer added a question mark.
+ const question=/^(who|what|where|when|why|how|could|can|would|is|are|do|did|does)\b/.test(normalized)||(n>=3&&/\?\s*$/.test(text));
  const objection=/^(?:please )?(?:stop|wait|pause|repeat|no|nope|not|wrong|actually|don['’]t|do not|hang up|call later|excuse me)\b/.test(normalized);
  if(partial){
   if(echoLikely&&!independentSpeech)return 'hold';
@@ -31,6 +33,9 @@ export function assessOverlap({
   return 'hold';
  }
  if(answered||objection||question)return 'yield';
+ // Short feedback in the middle of someone else's sentence is not a new
+ // turn unless proximity to the end or an explicit objection establishes it.
+ if(n<=2&&voicedMs<=800&&!nearEnd&&!questionExpected)return 'acknowledgment';
  if(nearEnd&&(!heard||n>=3||independentSpeech))return 'yield';
  if((n>=4&&novel>=2&&voicedMs>=400)||(n>=3&&novel>=2&&voicedMs>=650))return 'yield';
  if(n<=2&&voicedMs<=650&&elapsedMs<=1700&&!nearEnd&&!questionExpected){
@@ -46,14 +51,18 @@ export function endpointMs({text='',voicedMs=0,overlap=false,questionExpected=fa
  if(!w.length)return overlap?780:1100;
  const unfinished=/[,;:]\s*$/.test(text)||(!/-[a-z]+[?.!]?$/i.test(text.trim())&&/\b(and|but|because|so|if|when|that|to|the|a|an|with|for|of|in|than|or|my|your|our|i|we|you|he|she|they|um|uh)$/.test(t))||
  /^(i think|i was|i am|i want|it depends|i would|i could|i have|i mean|let me|we need|i guess)$/.test(t)||
- (/^(if|because|when|unless|although)\b/.test(t)&&w.length<=6);
+ (/^(if|because|when|unless|although)\b/.test(t)&&w.length<=6)||
+ /^(?:i (?:would like|want|need) to know|i was wondering|the thing is|let me think|what i mean is|i am trying to say|i'm trying to say)$/.test(t);
  const unchanged=lastChangeAt>0&&performance.now()-lastChangeAt>=350;
  const settled=stable||unchanged;
  if(patient){
-  if(unfinished||w.length<5)return 1500;
-  if(/[?]$/.test(text.trim())&&w.length>=3&&settled)return 900;
-  if(/[.!]$/.test(text.trim())&&w.length>=8&&settled)return 980;
-  return settled?1250:1500;
+  // Measured Skybots demos: 60% of acoustic gaps are under 450ms.
+  // Never treat those natural gaps as the end of a thought.
+  if(unfinished)return settled?1120:1450;
+  if(questionExpected&&w.length<=3&&settled&&voicedMs>=180)return 580;
+  if(w.length>=3&&settled&&/[?!.]$/.test(text.trim()))return 610;
+  if(w.length<=2)return settled?750:1060;
+  return settled?760:1120;
  }
  // A productive pause takes precedence over punctuation guessed by ASR.
  if(unfinished)return 960;
