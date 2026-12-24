@@ -69,7 +69,51 @@ export function warmFreeAI(){
   .then(r=>{noteLimit(r);return r.ok?r.json():null}).catch(()=>null).finally(()=>{clearTimeout(timer);warmJob=null});
  return warmJob;
 }
-export async function emilyReply(history, signal){
+// v30: streamed replies. The gateway sends OpenAI-style SSE when stream:true.
+// Resolves with the full spoken reply; hooks.onFirst(sentence) fires as soon as
+// the first complete sentence has arrived, so speech can start while the rest
+// is still streaming.
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function transient(status){return status===408||status===425||status===500||status===502||status===503||status===504}
+async function readStream(response,hooks){
+  const reader=response.body.getReader(),decoder=new TextDecoder();
+  let buffer="",text="",firstSent=false;
+  const consider=()=>{
+    if(firstSent||!hooks?.onFirst)return;
+    const clean=spoken(text);
+    const m=clean.match(/^(.{2,}?[.!?]+["”’]?)(\s+)(?=\S)/s);
+    if(!m)return;
+    // Don't split on abbreviations or initials such as "Mr." or "U.S.".
+    if(/\b(?:Mr|Mrs|Ms|Dr|Prof|St|vs|etc)\.$/i.test(m[1])||/\b[A-Z]\.$/.test(m[1]))return;
+    firstSent=true;hooks.onFirst(m[1].trim());
+  };
+  try{
+    for(;;){
+      const {done,value}=await reader.read();
+      if(done)break;
+      buffer+=decoder.decode(value,{stream:true});
+      let nl;
+      while((nl=buffer.indexOf("\n"))>=0){
+        const line=buffer.slice(0,nl).trim();buffer=buffer.slice(nl+1);
+        if(!line.startsWith("data:"))continue;
+        const payload=line.slice(5).trim();
+        if(payload==="[DONE]")continue;
+        let j;try{j=JSON.parse(payload)}catch{continue}
+        if(j.error){const err=Error("AI stream "+(j.error.code||j.error.status||"error"));err.streamError=true;throw err}
+        const ch=j.choices?.[0];
+        const c=ch?.delta?.content;
+        if(typeof c==="string"&&c){text+=c;consider()}
+      }
+    }
+  }catch(e){
+    // If speech already started on the first sentence, keep what arrived
+    // rather than contradicting it with an error line.
+    if(firstSent&&text.trim())return {text,firstSent};
+    throw e;
+  }
+  return {text,firstSent};
+}
+export async function emilyReply(history, signal, hooks){
   if(signal?.aborted)throw new DOMException("Cancelled","AbortError");
   const exact=literalRepeat([...history].reverse().find(x=>x?.role==='user')?.content);
   if(exact)return exact;
@@ -86,25 +130,44 @@ export async function emilyReply(history, signal){
   const stop=()=>controller.abort()
   signal?.addEventListener?.("abort", stop, {once:true})
   if(signal?.aborted)controller.abort()
+  const stream=!!hooks?.stream;
+  const body=JSON.stringify({
+    model,
+    messages,
+    max_tokens:outputBudget(history),
+    temperature:0.65,
+    reasoning:{enabled:false},
+    include_reasoning:false,
+    ...(stream?{stream:true}:{})
+  })
   try{
-    const response=await fetch(endpoint,{
-      method:"POST",
-      headers:{"Content-Type":"application/json"},
-      signal:controller.signal,
-      body:JSON.stringify({
-        model,
-        messages,
-        max_tokens:outputBudget(history),
-        temperature:0.65,
-        reasoning:{enabled:false},
-        include_reasoning:false
-      })
-    })
-    if(!response.ok){noteLimit(response);throw Error("AI "+response.status)}
-    const data=await response.json()
-    const line=spoken(data.choices?.[0]?.message?.content)
-    if(!line) throw Error("empty")
-    return line
+    // v30: one quick retry of the same free model on a transient gateway
+    // failure (the free tier sometimes answers 5xx), before giving up.
+    for(let attempt=0;;attempt++){
+      let response;
+      try{
+        response=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},signal:controller.signal,body})
+      }catch(e){
+        if(attempt===0&&!controller.signal.aborted&&e?.name!=="AbortError"){await sleep(300);continue}
+        throw e;
+      }
+      if(!response.ok){
+        noteLimit(response);
+        if(attempt===0&&transient(response.status)&&!controller.signal.aborted){try{await response.body?.cancel()}catch{}await sleep(300);continue}
+        throw Error("AI "+response.status)
+      }
+      let line;
+      if(stream&&response.body&&/event-stream/i.test(response.headers.get("content-type")||"")){
+        const r=await readStream(response,hooks);
+        line=spoken(r.text);
+        if(!line&&attempt===0&&!r.firstSent&&!controller.signal.aborted){await sleep(200);continue}
+      }else{
+        const data=await response.json()
+        line=spoken(data.choices?.[0]?.message?.content)
+      }
+      if(!line) throw Error("empty")
+      return line
+    }
   }finally{
     clearTimeout(timer)
     signal?.removeEventListener?.("abort", stop)

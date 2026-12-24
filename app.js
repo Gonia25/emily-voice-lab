@@ -6,7 +6,7 @@ import {deliveryPlan,phraseGap,focusHints,PACE,PACE_KOKORO} from './studio/voice
 import {goalTurn} from './goal-turn.js?v=29';
 import {connectPair} from './pair-engine.js';
 import {connectCloud} from './cloud-engine.js';
-import {emilyReply,warmFreeAI} from './studio/talk.js?v=29';
+import {emilyReply,warmFreeAI} from './studio/talk.js?v=30';
 const objectiveTrial=true;
 import {normalize,scriptedText} from './engine.js';
 import {isStop,normalized} from './pathway-policy.js';
@@ -338,7 +338,12 @@ function maybeFreeSpeculate(j,quietMs,force=false){
   if(!force&&endpointMs({text:partial,stable:j.stable,patient:true,voicedMs:j.voicedMs,questionExpected:/\?\s*$/.test(lastEmily)})>1050)return;
   const controller=new AbortController(),h=[...history,{role:'user',content:partial}];
   j.freeSpecTried=true;
-  j.freeSpec={controller,text:partial,result:emilyReply(h,controller.signal).then(line=>({line}),error=>({error}))};
+  // v30: speculative replies stream too, so the first sentence can be spoken
+  // as soon as it arrives once the turn is confirmed.
+  let resolveFirst;const firstReady=new Promise(r=>{resolveFirst=r});
+  const hooks={stream:true,onFirst:sentence=>resolveFirst(sentence)};
+  const result=emilyReply(h,controller.signal,hooks).then(line=>{resolveFirst(null);return {line}},error=>{resolveFirst(null);return {error}});
+  j.freeSpec={controller,text:partial,result,firstReady};
 }
 function audioSegment(info){
   const j=segments.get(info.id);if(!j)return;
@@ -347,6 +352,10 @@ function audioSegment(info){
     j.freeSpecResume=(j.freeSpecResume||0)+20;
     if(j.freeSpecResume>=160){j.freeSpec.controller.abort();j.freeSpec=null}
   }else if(!info.voiced)j.freeSpecResume=0;
+  // v30: start the reply on a stable partial once the caller has paused for
+  // 280 ms, instead of waiting for the end-of-turn decision. If they resume
+  // speaking, the speculative request is aborted as before.
+
   if(j.recognition)try{
     // Keep the logical pause if speech resumes, but don't make ASR decode
     // hundreds of milliseconds of trailing silence after a real endpoint.
@@ -433,8 +442,30 @@ function endSegment(record){
     // A native final wins; if the browser service is unavailable or
     // incomplete, decode the same original full waveform locally.
     book.phase(j,'endpoint',streaming.loadedModel==='small'?12000:7500,'noFinal','primary');
-    j.result=browserSpeech.finish(j.segId,j.nativePartial?1500:900).then(async text=>{
+    // v30: if the browser service produced no words at all for this turn,
+    // start the local decode now instead of after its 900 ms final wait.
+    // A browser transcript that still arrives keeps priority, as before.
+    const localFirst=freeTalk&&!j.nativePartial&&streaming.ready&&record.samples?.length
+      ? streaming.transcribeWhole(record.samples,{timeoutMs:streaming.loadedModel==='small'?8500:5200}).then(text=>({text}),error=>({error}))
+      : null;
+    const browserFinal=browserSpeech.finish(j.segId,j.nativePartial?1500:900).then(text=>({text}));
+    // Use the local text as soon as it is ready, unless the browser service
+    // has already produced words for this turn.
+    const earlyLocal=localFirst?localFirst.then(local=>{
+      if(!j.nativePartial&&String(local.text||'').trim()){j.wholeFirst=true;book.mark(j,'fallback','primary');return {text:local.text,via:'primary'}}
+      return null;
+    }):null;
+    const chosen=earlyLocal
+      ? Promise.race([earlyLocal.then(r=>r||browserFinal),browserFinal.then(r=>r.text?{text:r.text,via:'browser'}:new Promise(()=>{}))])
+      : browserFinal;
+    j.result=chosen.then(async r0=>{
+      if(r0.via)return r0;
+      const text=r0.text;
       if(text)return {text,via:'browser'};
+      if(localFirst){
+        const local=await localFirst;
+        if(String(local.text||'').trim()){j.wholeFirst=true;book.mark(j,'fallback','primary');return {text:local.text,via:'primary'}}
+      }
       if(!alive(j))return {error:true};
       if(!streaming.ready&&streamPrepare){
         // First-use model files may still be loading. Hold this real audio,
@@ -732,7 +763,61 @@ async function playFreeChunk(j,clip){
   });
   return played&&current();
 }
+// v30: streamed reply. The first sentence is spoken as soon as it arrives;
+// the remaining pieces are planned once the full reply is in.
+async function speakStreamed(j){
+  const current=()=>alive(j)&&output===j,signal=j.abort.signal;
+  const prepare=()=>book.phase(j,'prepare',46000,'noStart','generated');
+  prepare();status('Preparing Emily’s voice…','Your microphone stays available.');
+  try{
+    await audio.unlock();
+    const pace=humanVoiceState().voice==='studio'?PACE_KOKORO:PACE;
+    const preset=j.neutral?'original':j.preset;
+    const synth=part=>speakHuman(part.text,'af_heart',{signal,timeoutMs:44000,allowWarm:true,speed:part.rate*j.rate});
+    const playPiece=async part=>{
+      let clip=await part.clip;
+      if(part.gain||part.focus.length){
+        const plan={ops:{preset:'original',pitchST:0,endST:0,gainDb:part.gain,emphasis:focusHints(clip,part)},why:[]};
+        const rendered=await score.processPCM(clip,plan,j,now()+1500,current);if(!current())return false;clip=rendered.p;
+      }
+      clip=phraseGap(clip,part.pause,part.explicit);
+      return playFreeChunk(j,clip);
+    };
+    const head=deliveryPlan(j.line,{preset,cues:[],pace});if(!head.length)throw Error('Empty voice reply');
+    let first=synth(head[0]);first.catch(()=>{});
+    const full=await j.streamDone;
+    if(!current())return;
+    let parts;
+    if(full&&full.startsWith(j.line)){
+      // Plan the whole reply exactly as v29 would, and keep its first piece,
+      // which is what is already being synthesized from the first sentence.
+      const all=deliveryPlan(full,{preset,cues:[],pace});
+      parts=all.length&&all[0].text===head[0].text?all:null;
+      if(!parts){
+        // Unexpected split: finish the first sentence, then the rest.
+        const tail=full.slice(j.line.length);
+        parts=[...head,...(tail.trim()?deliveryPlan(tail,{preset,cues:[],pace}):[])];
+      }
+      j.line=full;lastEmily=full;
+      if(j.message?.entry){j.message.entry.content=full;const p=j.message.label?.parentElement?.querySelector('p');if(p)p.textContent=full}
+    }else{
+      parts=full?deliveryPlan(full,{preset,cues:[],pace}):head;
+      if(full){j.line=full;lastEmily=full}
+      first=synth(parts[0]);first.catch(()=>{});
+    }
+    let upcoming=first.then(clip=>({clip}),error=>({error}));
+    for(let i=0;i<parts.length;i++){
+      j.scheduled=false;phase();prepare();
+      const result=await upcoming;if(!current())return;
+      if(result.error)throw result.error;
+      if(i+1<parts.length){upcoming=synth(parts[i+1]).then(clip=>({clip}),error=>({error}))}
+      if(!await playPiece({...parts[i],clip:result.clip})){if(current())book.finish(j,'unavailable');return}
+    }
+    if(current())completed(j);
+  }catch{if(current()){audio.stopSpeaker();book.finish(j,'unavailable');if(!humanVoiceState().ready){releaseHumanVoice();void warmHumanVoice().then(controls)}}}
+}
 async function speak(j){
+  if(j.streamDone)return speakStreamed(j);
   if(sessionVoice?.kind==='device')return device(j);
   const current=()=>alive(j)&&output===j,signal=j.abort.signal;
   const prepare=()=>book.phase(j,'prepare',46000,'noStart','generated');
@@ -795,13 +880,47 @@ async function submit(utterance,j){
     try{
       let line;
       const spec=j.freeSpec;j.freeSpec=null;
+      let resolveFirst=null,firstSentence=null;
+      const firstReady=new Promise(r=>{resolveFirst=r});
+      const hooks={stream:true,onFirst:sentence=>{if(firstSentence===null){firstSentence=sentence;resolveFirst(sentence)}}};
+      const specUsed=!!(spec&&normalized(spec.text)===normalized(utterance));
+      const reply=specUsed?null:emilyReply(history,j.abort?.signal,hooks);
+      if(reply)reply.then(full=>{resolveFirst(null);return full},()=>resolveFirst(null));
+      const specStream=specUsed&&spec.firstReady?spec.firstReady:null;
+      if(reply||specStream){
+        const early=await (reply?firstReady:specStream);
+        if(!alive(j))return;
+        if(early&&!j.streamDone){
+          let settle;const done=new Promise(r=>{settle=r});
+          const fullReply=reply||spec.result.then(r=>{if(r.error)throw r.error;return r.line});
+          const cancelSpec=()=>spec.controller.abort();
+          if(!reply)j.abort.signal.addEventListener('abort',cancelSpec,{once:true});
+          fullReply.then(full=>settle(full),()=>settle(null));
+          j.streamDone=done;
+          $('decision').textContent='Free conversation';
+          $('call-words').textContent='Live reply';
+          deliver(j,early,false);
+          try{line=await fullReply}
+          catch(e){
+            // Speech already began on the first sentence; finish with it
+            // rather than contradicting it with an error line.
+            if(!reply){j.abort.signal.removeEventListener('abort',cancelSpec);settle(early);return}
+            throw e;
+          }
+          if(!reply)j.abort.signal.removeEventListener('abort',cancelSpec);
+          if(!alive(j))return;
+          if(line&&!line.startsWith(early))line=early; // keep what is being spoken consistent
+          settle(line);
+          return;
+        }
+      }
       if(spec&&normalized(spec.text)===normalized(utterance)){
         const cancel=()=>spec.controller.abort();j.abort.signal.addEventListener('abort',cancel,{once:true});
         try{const r=await spec.result;if(r.error)throw r.error;line=r.line}
         finally{j.abort.signal.removeEventListener('abort',cancel)}
       }else{
         spec?.controller.abort();
-        line=await emilyReply(history,j.abort?.signal);
+        line=await reply;
       }
       if(!alive(j))return;
       $('decision').textContent='Free conversation';
