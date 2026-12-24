@@ -12,6 +12,7 @@
   <button type="button" id="mode-script" aria-pressed="false">Use the script</button>
   <p id="mode-note">No script. Speak naturally. Free NVIDIA AI via Kilo receives practice text, not audio; avoid confidential details.</p>
     <button type="button" class="secondary" id="enable-mic" aria-pressed="false" aria-describedby="mic-preflight-state">Enable microphone</button><p id="mic-preflight-state" role="status" aria-live="polite">Enable before the call. Your browser’s speech service may receive your audio.</p>
+  <label class="human-voice">Emily's voice<select id="voice-quality"><option value="live" selected>Kristin · current voice (default)</option><option value="heart">Heart · warm, conversational (Kokoro)</option><option value="bella">Bella · bright, friendly (Kokoro)</option><option value="kathleen">Kathleen · clear US voice (Piper)</option><option value="nova">Nova · calm, steady (Kokoro)</option><option value="studio">Studio · custom female blend (slower)</option></select></label>
   <button type="button" class="voice-prep" id="prepare-human-voice" disabled>Preparing natural voice…</button><p class="recognition-state" id="recognition-state" role="status">Preparing enhanced speech recognition…</p>
 </div>
 <div class="call-actions"><button id="call" class="call" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.9v3a2 2 0 0 1-2.2 2A19.8 19.8 0 0 1 11.2 19a19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7L10 7a2 2 0 0 1-.6 2.1L8.1 10.4a16 16 0 0 0 5.5 5.5l1.3-1.3a2 2 0 0 1 2.1-.6l3.3.9a2 2 0 0 1 1.7 2Z"/></svg><span>Start call</span></button>
@@ -45,7 +46,7 @@
 <label class="check"><input type="checkbox" id="delivery-cues" checked>Interpret authored delivery cues</label>
 <p class="mini">Natural pacing is always active. Authored cues add scoped emphasis and deliberate pauses.</p>
 <label hidden>Output<select id="output-mode"><option value="neural">Natural voice</option></select></label>
-<label>Voice quality<select id="voice-quality"><option value="live" selected>Live · expressive female neural voice</option><option value="studio">Studio · custom female blend (slower)</option></select></label><p class="mini">Studio blends four open neural voice styles and can take substantially longer per reply on slower devices. Voice changes apply before a call.</p><label>Device voice<select id="voice"><option value="">Auto · best local voice</option></select></label>
+<p class="mini">Pick who Emily sounds like. Kristin is the default. Each voice downloads only when you choose it, is saved on this device, and speaks at Emily's conversational pace. Studio blends four open neural voice styles and can take substantially longer per reply on slower devices. Voice changes apply before a call.</p><label>Device voice<select id="voice"><option value="">Auto · best local voice</option></select></label>
 <label hidden><input type="checkbox" id="emily-only" checked>Natural voice only</label>
 <label class="check"><input type="checkbox" id="alternate">Try alternate delivery on selected lines</label>
 <label class="check"><input type="checkbox" id="duck">Soften Emily while checking an interruption</label>
@@ -66,4 +67,4 @@
 </div></details>
 
 </section><footer>Voice lab <span>·</span> Simulation</footer>
-</main><script type="module" src="app.js?v=29"></script><script type="module" src="studio/boot.js?v=21"></script></body></html>
+</main><script type="module" src="app.js?v=31"></script><script type="module" src="studio/boot.js?v=21"></script></body></html>

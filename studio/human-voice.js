@@ -2,6 +2,18 @@ import {speakableText} from './speech-text.js?v=29';
 
 const VOICES=new Set(["af_heart","af_bella","bf_emma","bf_isabella"]);
 let selectedVoice='live';
+// v31: selectable voices. pace = calibrated synthesis speed so each voice speaks ~4.4 words/s.
+// Piper values are the audition speeds scaled by 1.45/1.555 so Kristin keeps its current 1.45 pace.
+export const VOICE_CHOICES={
+ live:{label:'Kristin',engine:'piper',pace:1.45},
+ heart:{label:'Heart',engine:'kokoro',style:'af_heart',pace:1.33},
+ bella:{label:'Bella',engine:'kokoro',style:'af_bella',pace:1.33},
+ kathleen:{label:'Kathleen',engine:'piper',pace:1.331},
+ nova:{label:'Nova',engine:'kokoro',style:'af_nova',pace:1.30},
+ studio:{label:'Studio blend',engine:'studio',pace:1.33}
+};
+export function voicePace(fallback){return VOICE_CHOICES[selectedVoice]?.pace??fallback}
+export function voiceLabel(){return VOICE_CHOICES[selectedVoice]?.label||'Kristin'}
 let worker=null,ready=false,warming=null,busy=false,nextId=0,retryAt=0,lastError='',generationJob=null;
 const pending=new Map(),WARM_MS=180000,MAX_CACHE_BYTES=4*1024*1024;
 const memory=new Map();let cacheBytes=0;
@@ -63,11 +75,15 @@ function dispose(reason="Voice worker stopped",cooldown=10000){
  pending.clear();old?.terminate();
 }
 export function releaseHumanVoice(){dispose("Voice released",0)}
-export function selectHumanVoice(kind){const value=kind==='studio'?'studio':'live';if(value!==selectedVoice){dispose("Voice changed",0);memory.clear();cacheBytes=0;selectedVoice=value;}return selectedVoice;}
+export function selectHumanVoice(kind){const value=Object.hasOwn(VOICE_CHOICES,kind)?kind:'live';if(value!==selectedVoice){dispose("Voice changed",0);memory.clear();cacheBytes=0;selectedVoice=value;}return selectedVoice;}
 function boot(){
  if(worker)return worker;
  if(typeof Worker==="undefined")throw Error("Neural worker unavailable");
- const w=selectedVoice==='studio'?new Worker(new URL("./expressive-voice-worker.js?v=29",import.meta.url),{type:"module"}):new Worker(new URL("./natural-voice-worker.js?v=29",import.meta.url));
+ const choice=VOICE_CHOICES[selectedVoice]||VOICE_CHOICES.live;
+ const w=choice.engine==='studio'?new Worker(new URL("./expressive-voice-worker.js?v=29",import.meta.url),{type:"module"})
+  :choice.engine==='kokoro'?new Worker(new URL("./kokoro-choice-worker.js?v=31&style="+choice.style,import.meta.url),{type:"module"})
+  :selectedVoice==='kathleen'?new Worker(new URL("./piper-kathleen-worker.js?v=31",import.meta.url))
+  :new Worker(new URL("./natural-voice-worker.js?v=29",import.meta.url));
  worker=w;
  w.onmessage=({data})=>{
    if(worker!==w)return;

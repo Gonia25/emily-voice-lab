@@ -25,7 +25,7 @@ import {IncrementalASR} from './stream-asr.js?v=24';
 import {BrowserSpeech} from './browser-speech.js?v=25';
 import {TurnBook,bounded} from './turn-book.js?v=26';
 import * as voice from './neural-emily.js';
-import {speakHuman,humanVoiceState,warmHumanVoice,releaseHumanVoice,selectHumanVoice} from './studio/human-voice.js?v=29';
+import {speakHuman,humanVoiceState,warmHumanVoice,releaseHumanVoice,selectHumanVoice,voicePace,voiceLabel,VOICE_CHOICES} from './studio/human-voice.js?v=31';
 const $=id=>document.getElementById(id),now=()=>performance.now();
 const speech=window.speechSynthesis;
 // A voice must be genuinely neural or an explicitly high-quality installed voice.
@@ -727,7 +727,7 @@ async function playFreeChunk(j,clip){
     const timer=setTimeout(()=>finish(false),Math.ceil(ms*2.5+4000));
     j.abort.signal.addEventListener('abort',cancel,{once:true});
     audio.play(samples,rate,()=>finish(heard),playRate,{isCurrent:current,onFirstOutput:({at})=>{heard=true;audible(j,at);
-      $('call-voice').textContent='Emily · '+(humanVoiceState().voice==='studio'?'Studio blend':'Live neural voice');detail('Expressive speech · generated locally');
+      $('call-voice').textContent='Emily · '+voiceLabel()+' voice';detail('Expressive speech · generated locally');
     }}).then(ok=>{if(!ok)finish(false)}).catch(()=>finish(false));
   });
   return played&&current();
@@ -744,7 +744,7 @@ async function speak(j){
       const candidate=j.overlay?.get(node.id)??compile(firstSpan(node.prompt),{vars,spaceTiming:true});
       const rebased=score.rebaseCues(candidate,j.line);if(rebased)cues=rebased.cues;
     }
-    const parts=deliveryPlan(j.line,{preset:j.neutral?'original':j.preset,cues,pace:humanVoiceState().voice==='studio'?PACE_KOKORO:PACE});if(!parts.length)throw Error('Empty voice reply');
+    const parts=deliveryPlan(j.line,{preset:j.neutral?'original':j.preset,cues,pace:voicePace(humanVoiceState().voice==='studio'?PACE_KOKORO:PACE)});if(!parts.length)throw Error('Empty voice reply');
     const synth=part=>speakHuman(part.text,'af_heart',{signal,timeoutMs:44000,allowWarm:true,speed:part.rate*j.rate});
     // Rendering the next sentence while the first plays avoids waiting for a full reply.
     let upcoming=synth(parts[0]).then(clip=>({clip}),error=>({error}));
@@ -1151,7 +1151,7 @@ $('ring-tone').onchange=()=>{try{globalThis.localStorage?.setItem('emily.ringTon
 let voicePrepJob=null;
 function prepareIdleHumanVoice(){
   if(active||voicePrepJob)return voicePrepJob;
-  selectHumanVoice($('voice-quality')?.value||'live');
+  selectHumanVoice(Object.hasOwn(VOICE_CHOICES,$('voice-quality')?.value)?$('voice-quality').value:'live');
   const btn=$('prepare-human-voice');
   if(humanVoiceState().ready){voicePrepState='ready';if(btn){btn.disabled=true;btn.textContent='Natural voice ready'}controls();return Promise.resolve(true)}
   voicePrepState='loading';if(btn){btn.disabled=true;btn.textContent='Preparing natural voice…'}controls();
@@ -1162,7 +1162,7 @@ function prepareIdleHumanVoice(){
   voicePrepJob=p;return p;
 }
 function warmVoiceAtIdle(){if(!active&&!voicePrepJob&&voicePrepState!=='failed')void prepareIdleHumanVoice()}
-try{const saved=localStorage.getItem('emily.voiceQuality');if(saved==='studio'||saved==='live')$('voice-quality').value=saved;}catch{}
+try{const saved=localStorage.getItem('emily.voiceQuality');if(Object.hasOwn(VOICE_CHOICES,saved))$('voice-quality').value=saved;else if($('voice-quality'))$('voice-quality').value='live';}catch{}
 $('voice-quality')?.addEventListener('change',()=>{if(!active&&!voicePrepJob){const selected=$('voice-quality').value;try{localStorage.setItem('emily.voiceQuality',selected)}catch{}selectHumanVoice(selected);voicePrepState='idle';void prepareIdleHumanVoice();}});
 $('prepare-human-voice')?.addEventListener('click',()=>{if(!active)void prepareIdleHumanVoice()});
 storageNotice();controls();void restore();void prepareIdleHumanVoice().finally(()=>prepareStreaming());
