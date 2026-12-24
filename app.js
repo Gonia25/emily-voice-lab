@@ -771,7 +771,8 @@ async function speakStreamed(j){
   prepare();status('Preparing Emily’s voice…','Your microphone stays available.');
   try{
     await audio.unlock();
-    const pace=humanVoiceState().voice==='studio'?PACE_KOKORO:PACE;
+    // v31: streamed replies use the selected voice's own calibrated pace too.
+    const pace=voicePace(humanVoiceState().voice==='studio'?PACE_KOKORO:PACE);
     const preset=j.neutral?'original':j.preset;
     const synth=part=>speakHuman(part.text,'af_heart',{signal,timeoutMs:44000,allowWarm:true,speed:part.rate*j.rate});
     const playPiece=async part=>{
